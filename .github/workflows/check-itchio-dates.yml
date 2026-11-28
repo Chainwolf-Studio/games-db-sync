@@ -1,0 +1,44 @@
+name: Check Itchio dates
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-itchio-dates.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install
+      - name: Inspect public date fields
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          node --input-type=module <<'JS'
+          import {google} from 'googleapis';
+          import {load} from 'cheerio';
+          import {fetchPublic} from './platform-sync.js';
+          try {
+            const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets.readonly']});
+            const sheets=google.sheets({version:'v4',auth});
+            const result=await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:"'Itchio'"});
+            const rows=result.data.values||[];
+            const index=rows[0].indexOf('itchio_url');
+            for(let r=1;r<Math.min(rows.length,11);r++){
+              const url=rows[r][index];
+              if(!url)continue;
+              try{
+                const html=await fetchPublic(url);
+                const $=load(html);
+                const fields=new Map($('.game_info_panel_widget tr').map((i,e)=>[$(e).children('td').first().text().trim()]).get().map(label=>[label,true]));
+                if(fields.has('Release date')) console.log('DATE_CHECK: public Release date field exists');
+                else if(fields.has('Published')) console.log('DATE_CHECK: public Published field exists');
+                else console.log('DATE_CHECK: page does not expose a release or publication date field');
+              }catch{console.log('DATE_CHECK: public page could not be fetched')}
+            }
+          } catch { console.error('Date inspection failed');process.exitCode=1; }
+          JS
