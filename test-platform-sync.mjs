@@ -37,6 +37,16 @@ assert.equal(parseItchio(dated('Updated','<abbr title="15 June 2024 @ 12:30 UTC"
 assert.equal(parseItchio(panel).data.release_date,undefined);
 assert.equal(parseItchio(dated('Release date','not a date')).data.release_date,undefined);
 
+
+const steamDescription = '<div class="formatted_description"><a href="https://store.steampowered.com/app/12345/Game/">Steam</a></div>';
+assert.equal(parseItchio(panel+steamDescription).data.has_steam,true);
+assert.equal(parseItchio(panel).data.has_steam,false);
+assert.equal(parseItchio(panel+'<div class="formatted_description"><iframe src="https://store.steampowered.com/widget/12345/"></iframe></div>').data.has_steam,true);
+assert.equal(parseItchio(panel+'<div class="game_info_panel_widget"><a href="//store.steampowered.com/app/12345">Steam</a></div>').data.has_steam,true);
+assert.equal(parseItchio(panel+'<div class="game_comments_widget"><a href="https://store.steampowered.com/app/12345">Steam</a></div>').data.has_steam,false);
+assert.equal(parseItchio(panel+'<div class="formatted_description"><a href="https://store.steampowered.com.evil.example/app/12345">Fake</a></div>').data.has_steam,false);
+assert.equal(parseItchio(panel+'<div class="formatted_description"><a href="javascript:alert(1)">Other</a></div>').data.has_steam,false);
+
 const game={id:1,title:'Game',development_status:2,like_count:0,follower_count:12,developer:{display_name:'Studio',follower_count:999},published_on:1600000000000};
 const pack={id:2,status:'active',title:'Game Demo'};
 const overview={profileCount:123456,packages:[pack],sellables:[{type:'free',primary:true,title:'Game Demo',resource:pack}],microdata:{}};

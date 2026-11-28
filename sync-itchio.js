@@ -36,8 +36,19 @@ export function parseItchio(html) {
   const warnings = [];
   if (!releaseDate) warnings.push('data lansarii indisponibila, valoarea existenta pastrata');
   else if (!info['Release date'] && info.Published) warnings.push('release_date foloseste data publicarii pe itch.io');
+  const hasSteam = $('.formatted_description, .game_info_panel_widget, .buy_row')
+    .find('a[href], iframe[src]').toArray().some(element => {
+      try {
+        const url = new URL($(element).attr('href') || $(element).attr('src'), 'https://itch.io');
+        return ['http:', 'https:'].includes(url.protocol) &&
+          ['store.steampowered.com', 'steamcommunity.com', 'www.steamcommunity.com'].includes(url.hostname);
+      } catch {
+        return false;
+      }
+    });
   const data = {
     name: $('.game_title').first().text().trim() || $('meta[property="og:title"]').attr('content')?.replace(/ by .+$/, ''),
+    has_steam: hasSteam,
     capsule_image: $('meta[property="og:image"]').attr('content') || '',
     developer: text('Author') || text('Authors'),
     release_date: releaseDate || undefined,
