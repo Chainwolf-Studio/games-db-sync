@@ -24,11 +24,23 @@ export function parseItchio(html) {
     info[cells.first().text().trim()] = cells.eq(1);
   });
   const text = label => info[label]?.text().replace(/\s+/g, ' ').trim() || '';
+  const released = /^released$/i.test(text('Status'));
+  const releaseCell = info['Release date'] || (released ? info.Published : undefined);
+  const releaseDate = isoDate((
+    releaseCell?.find('[datetime]').first().attr('datetime') ||
+    releaseCell?.find('abbr[title]').first().attr('title') ||
+    releaseCell?.find('[itemprop="datePublished"], [itemprop="releaseDate"]').first().attr('content') ||
+    releaseCell?.text().trim()
+  )?.replace(' @ ', ' ').replace(
+    /^([A-Za-z]{3,9} \d{1,2},? \d{4}|\d{1,2} [A-Za-z]{3,9} \d{4})$/, '$1 UTC'));
+  const warnings = [];
+  if (!releaseDate) warnings.push('data lansarii indisponibila, valoarea existenta pastrata');
+  else if (!info['Release date'] && info.Published) warnings.push('release_date foloseste data publicarii pe itch.io');
   const data = {
     name: $('.game_title').first().text().trim() || $('meta[property="og:title"]').attr('content')?.replace(/ by .+$/, ''),
     capsule_image: $('meta[property="og:image"]').attr('content') || '',
     developer: text('Author') || text('Authors'),
-    release_date: isoDate(info['Release date']?.find('abbr').attr('title')?.replace(' @ ', ' ')),
+    release_date: releaseDate || undefined,
     genres: text('Genre'),
     release_status: text('Status'),
     platforms: text('Platforms'),
@@ -89,7 +101,8 @@ export function parseItchio(html) {
   else if (comments.length && !comments.find('.topic_pager a').length) {
     data.comment_count = comments.find('.community_post:not(.is_reply)').length;
   }
-  return { data, warnings: data.comment_count === undefined ? ['total comentarii indisponibil, valoarea anterioara pastrata'] : [] };
+  if (data.comment_count === undefined) warnings.push('total comentarii indisponibil, valoarea anterioara pastrata');
+  return { data, warnings };
 }
 
 export async function fetchGame(input) {

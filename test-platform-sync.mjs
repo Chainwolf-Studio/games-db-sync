@@ -26,6 +26,17 @@ assert.equal(parseItchio(panel+zeroBootstrap+'<div class="html_embed_widget"></d
 assert.equal(parseItchio(panel.replace('In development','Released')+'<script>init_ViewGame("#view", {"game":{"actual_price":799,"min_price":799}});</script>').data.price_current,'');
 assert.equal(parseItchio(panel+zeroBootstrap+downloadNow+offer('7.99')).data.price_current,'7,99');
 
+
+const dated = (label, markup, status = 'Released') => panel.replace('In development',status).replace('</table>', '<tr><td>'+label+'</td><td>'+markup+'</td></tr></table>');
+assert.equal(parseItchio(dated('Release date','<abbr title="23 December 2020 @ 05:00 UTC">Dec 23, 2020</abbr>')).data.release_date,'2020-12-23');
+assert.equal(parseItchio(dated('Release date','<time datetime="2024-06-15T12:30:00Z">yesterday</time>')).data.release_date,'2024-06-15');
+assert.equal(parseItchio(dated('Release date','Jun 15, 2024')).data.release_date,'2024-06-15');
+assert.equal(parseItchio(dated('Published','<abbr title="15 June 2024 @ 12:30 UTC">yesterday</abbr>')).data.release_date,'2024-06-15');
+assert.equal(parseItchio(dated('Published','<abbr title="15 June 2024 @ 12:30 UTC">yesterday</abbr>','In development')).data.release_date,undefined);
+assert.equal(parseItchio(dated('Updated','<abbr title="15 June 2024 @ 12:30 UTC">yesterday</abbr>')).data.release_date,undefined);
+assert.equal(parseItchio(panel).data.release_date,undefined);
+assert.equal(parseItchio(dated('Release date','not a date')).data.release_date,undefined);
+
 const game={id:1,title:'Game',development_status:2,like_count:0,follower_count:12,developer:{display_name:'Studio',follower_count:999},published_on:1600000000000};
 const pack={id:2,status:'active',title:'Game Demo'};
 const overview={profileCount:123456,packages:[pack],sellables:[{type:'free',primary:true,title:'Game Demo',resource:pack}],microdata:{}};
