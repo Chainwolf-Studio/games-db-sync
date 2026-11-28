@@ -54,11 +54,32 @@ export function parseItchio(html) {
     } catch { /* Other structured data does not affect the game fields. */ }
   });
   const offer = offers.find(value => value.price !== undefined && value.price !== null && value.price !== false && value.price !== '' && Number.isFinite(Number(value.price)));
+  // Free and donation-based projects often omit JSON-LD offers entirely.
+  // Read the actual/minimum price from itch.io's own page initialization.
+  let gamePrice;
+  $('script').each((_, element) => {
+    const script = $(element).text();
+    if (!script.includes('init_ViewGame(')) return;
+    const match = script.match(/"game":(\{[^{}]+\})/);
+    if (!match) return;
+    try {
+      const game = JSON.parse(match[1]);
+      const price = game.actual_price ?? game.min_price;
+      if (typeof price === 'number' && Number.isFinite(price)) gamePrice = price;
+    } catch { /* Leave the price unknown if the page format has changed. */ }
+  });
   const unreleased = /^(in development|prototype|on hold|canceled|cancelled)$/i.test(data.release_status);
-  if (offer && (!unreleased || Number(offer.price) > 0)) {
+  const mainDownload = $('.buy_row .buy_btn').toArray().some(element => /download now/i.test($(element).text()));
+  const fullUploads = $('.upload_list .upload').toArray().some(element =>
+    !$(element).closest('.demo_download, .demo_downloads, .demo').length);
+  const playable = mainDownload || fullUploads || $('.html_embed_widget').length > 0;
+  if (offer && (!unreleased || Number(offer.price) > 0 || playable)) {
     const amount = Number(offer.price);
     data.price_current = amount === 0 ? 'Free' : amount.toFixed(2).replace('.', ',');
     data.price_currency = offer.priceCurrency || '';
+  }
+  else if (!offer && gamePrice === 0 && (!unreleased || playable)) {
+    data.price_current = 'Free';
   }
 
   const comments = $('.game_comments_widget');

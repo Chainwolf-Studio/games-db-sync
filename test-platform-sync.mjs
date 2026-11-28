@@ -14,6 +14,18 @@ assert.equal(parseItchio(panel+'<div class="game_comments_widget"><div class="pa
 assert.equal(parseItchio(panel+'<div class="game_comments_widget"><div class="topic_pager"><span class="page_label">Viewing 1 to 40 of 7,092</span></div></div>').data.comment_count,7092);
 assert.equal(parseItchio(panel).data.comment_count,undefined);
 assert.throws(()=>parseItchio('<h1>Just a moment...</h1>'));
+
+const zeroBootstrap = '<script>init_ViewGame("#view", {"game":{"id":1,"actual_price":0,"min_price":0,"type":1}});</script>';
+const downloadNow = '<div class="buy_row"><a class="buy_btn">Download Now</a>Name your own price</div>';
+assert.equal(parseItchio(panel.replace('In development','Released')+zeroBootstrap+downloadNow).data.price_current,'Free');
+assert.equal(parseItchio(panel+zeroBootstrap+downloadNow).data.price_current,'Free');
+assert.equal(parseItchio(panel+zeroBootstrap).data.price_current,'');
+assert.equal(parseItchio(panel+zeroBootstrap+'<div class="demo_download"><div class="upload_list"><div class="upload"></div></div></div>').data.price_current,'');
+assert.equal(parseItchio(panel+zeroBootstrap+'<div class="upload_list"><div class="upload"></div></div>').data.price_current,'Free');
+assert.equal(parseItchio(panel+zeroBootstrap+'<div class="html_embed_widget"></div>').data.price_current,'Free');
+assert.equal(parseItchio(panel.replace('In development','Released')+'<script>init_ViewGame("#view", {"game":{"actual_price":799,"min_price":799}});</script>').data.price_current,'');
+assert.equal(parseItchio(panel+zeroBootstrap+downloadNow+offer('7.99')).data.price_current,'7,99');
+
 const game={id:1,title:'Game',development_status:2,like_count:0,follower_count:12,developer:{display_name:'Studio',follower_count:999},published_on:1600000000000};
 const pack={id:2,status:'active',title:'Game Demo'};
 const overview={profileCount:123456,packages:[pack],sellables:[{type:'free',primary:true,title:'Game Demo',resource:pack}],microdata:{}};

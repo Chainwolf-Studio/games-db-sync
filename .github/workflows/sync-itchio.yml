@@ -1,6 +1,9 @@
 name: Sync Itchio
 
 on:
+  push:
+    branches: [main]
+    paths: ['sync-itchio.js']
   workflow_dispatch:
     inputs:
       limit:
