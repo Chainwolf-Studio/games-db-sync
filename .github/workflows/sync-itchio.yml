@@ -1,0 +1,41 @@
+name: Sync Itchio
+
+on:
+  push:
+    branches: [main]
+    paths: ['sync-itchio.js']
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Cate jocuri (0 = toate, 2 pentru test)'
+        required: false
+        default: '0'
+      new_only:
+        description: 'Doar randuri noi? (1 = da)'
+        required: false
+        default: '0'
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'schedule' && format('scheduled-itchio-{0}', github.run_id) || 'games-db-sheets-sync' }}
+  queue: max
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install
+      - run: node test-platform-sync.mjs
+      - name: Run sync
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          LIMIT: ${{ github.event_name == 'push' && '2' || github.event.inputs.limit }}
+          NEW_ONLY: ${{ github.event.inputs.new_only }}
+        run: node sync-itchio.js

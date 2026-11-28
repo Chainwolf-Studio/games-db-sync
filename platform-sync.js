@@ -1,0 +1,94 @@
+import { google } from 'googleapis';
+
+const SPREADSHEET_ID = '1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
+const UA = 'Mozilla/5.0 (compatible; GamesDBSync/1.0)';
+export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function fetchPublic(url, format = 'text') {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(url, {
+        headers: { 'User-Agent': UA, Accept: format === 'json' ? 'application/json' : 'text/html' },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (response.ok) return format === 'json' ? await response.json() : await response.text();
+      if (response.status === 404) throw new Error('Pagina inexistenta (404)');
+      if (![429, 500, 502, 503, 504].includes(response.status)) {
+        throw new Error(`Acces refuzat sau indisponibil (HTTP ${response.status})`);
+      }
+      if (attempt === 2) throw new Error(`HTTP ${response.status} dupa 3 incercari`);
+    } catch (error) {
+      if (attempt === 2 || /^Pagina inexistenta|^Acces refuzat/.test(error.message)) throw error;
+    }
+    await sleep(2000 * (attempt + 1));
+  }
+}
+
+export function isoDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+}
+
+export function columnLetter(index) {
+  let result = '';
+  for (let value = index + 1; value > 0; value = Math.floor((value - 1) / 26)) {
+    result = String.fromCharCode(65 + (value - 1) % 26) + result;
+  }
+  return result;
+}
+
+export async function runSync(sheetName, urlColumn, fetchGame) {
+  const limit = Number(process.env.LIMIT || 0);
+  if (!Number.isInteger(limit) || limit < 0) throw new Error('LIMIT trebuie sa fie un intreg pozitiv sau 0');
+  const auth = new google.auth.GoogleAuth({
+    credentials: JSON.parse(process.env.GOOGLE_CREDENTIALS),
+    scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+  });
+  const sheets = google.sheets({ version: 'v4', auth });
+  const range = `'${sheetName}'`;
+  const read = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range });
+  const rows = read.data.values || [];
+  if (!rows.length) throw new Error(`Fila ${sheetName} nu are antete`);
+  const columns = new Map(rows[0].map((name, index) => [String(name).trim(), index]));
+  for (const key of [urlColumn, 'name', 'sync_status', 'last_synced']) {
+    if (!columns.has(key)) throw new Error(`Lipseste coloana ${key} din ${sheetName}`);
+  }
+  let attempted = 0;
+  let failed = 0;
+  for (let row = 1; row < rows.length; row++) {
+    if (limit && attempted >= limit) break;
+    const url = String(rows[row][columns.get(urlColumn)] || '').trim();
+    if (!url) continue;
+    if (process.env.NEW_ONLY === '1' && String(rows[row][columns.get('name')] || '').trim()) continue;
+    attempted++;
+    let values;
+    try {
+      const { data, warnings = [] } = await fetchGame(url);
+      if (!data.name) throw new Error('Pagina nu contine un joc identificabil');
+      values = { ...data,
+        last_synced: new Date().toLocaleString('ro-RO', { timeZone: 'Europe/Bucharest' }),
+        sync_status: warnings.length ? `Partial — ${warnings.join('; ')}` : 'OK',
+      };
+      console.log(`${sheetName} rand ${row + 1}: ${values.sync_status}`);
+    } catch (error) {
+      failed++;
+      // Store only a controlled message, never Google request/error objects.
+      values = { sync_status: `Eroare — ${error.message.slice(0, 200)}` };
+      console.log(`${sheetName} rand ${row + 1}: eroare de preluare`);
+    }
+    const updates = Object.entries(values)
+      .filter(([key, value]) => columns.has(key) && value !== undefined && value !== null)
+      .map(([key, value]) => ({
+        range: `${range}!${columnLetter(columns.get(key))}${row + 1}`,
+        values: [[value]],
+      }));
+    // Commit each row, so a later timeout does not discard earlier progress.
+    await sheets.spreadsheets.values.batchUpdate({ spreadsheetId: SPREADSHEET_ID,
+      requestBody: { valueInputOption: 'RAW', data: updates },
+    });
+    await sleep(2000);
+  }
+  console.log(`${sheetName}: ${attempted} incercate, ${failed} esuate`);
+  if (failed) process.exitCode = 1;
+}
