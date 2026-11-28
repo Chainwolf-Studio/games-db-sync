@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { parseItchio, fetchGame as itch } from './sync-itchio.js';
 import { parseGamejolt, fetchGame as gj } from './sync-gamejolt.js';
 import { columnLetter } from './platform-sync.js';

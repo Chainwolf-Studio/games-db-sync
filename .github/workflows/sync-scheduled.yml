@@ -52,3 +52,15 @@ jobs:
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/sync-steam.yml
     secrets: inherit
+
+  itchio:
+    needs: steam
+    if: ${{ !cancelled() && github.event.schedule == '17 5 * * *' }}
+    uses: ./.github/workflows/sync-itchio.yml
+    secrets: inherit
+
+  gamejolt:
+    needs: itchio
+    if: ${{ !cancelled() && github.event.schedule == '17 5 * * *' }}
+    uses: ./.github/workflows/sync-gamejolt.yml
+    secrets: inherit
