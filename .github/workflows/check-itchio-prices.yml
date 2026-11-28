@@ -37,7 +37,7 @@ jobs:
                 const matches=[...html.matchAll(/"game":(\{[^{}]+\})/g)];
                 const games=matches.map(m=>{try{const g=JSON.parse(m[1]);return {min_price:g.min_price,actual_price:g.actual_price,type:g.type,type_name:g.type_name}}catch{return null}});
                 const offers=$('script[type="application/ld+json"]').map((i,e)=>{try{return JSON.parse($(e).text()).offers||null}catch{return null}}).get();
-                console.log('PRICE_CHECK '+JSON.stringify({row:r+1,games,offers,buy:$('.buy_row').map((i,e)=>$(e).text().trim()).get(),downloadButtons:$('.buy_row a').map((i,e)=>({text:$(e).text(),class:$(e).attr('class')})).get(),embed:$('.html_embed_widget').length}));
+                console.log('PRICE_CHECK '+JSON.stringify({row:r+1,savedPrice:rows[r][rows[0].indexOf('price_current')]||'',releaseStatus:rows[r][rows[0].indexOf('release_status')]||'',uploadCount:$('.upload_list .upload').length,games,offers,buy:$('.buy_row').map((i,e)=>$(e).text().trim()).get(),downloadButtons:$('.buy_row a').map((i,e)=>({text:$(e).text(),class:$(e).attr('class')})).get(),embed:$('.html_embed_widget').length}));
               }catch{console.log('PRICE_CHECK '+JSON.stringify({row:r+1,error:'fetch failed'}))}
             }
           } catch { console.error('Price inspection failed');process.exitCode=1; }
