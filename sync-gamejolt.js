@@ -52,9 +52,11 @@ export function parseGamejolt(payload, overview) {
   if (offer?.type === 'paid') {
     // Pricing amounts use the site's currency formatter (amounts in cents).
     const price = offer.pricings?.[0];
-    if (price && Number.isFinite(price.amount) && typeof price.currency_code === 'string') {
-      data.price_current = price.amount === 0 ? 'Free' : (price.amount / 100).toFixed(2).replace('.', ',');
-      data.price_currency = price.currency_code.toUpperCase();
+    if (price && price.amount !== null && price.amount !== '' && Number.isFinite(Number(price.amount))) {
+      const amount = Number(price.amount);
+      data.price_current = amount === 0 ? 'Free' : (amount / 100).toFixed(2).replace('.', ',');
+      // Game Jolt's package card uses USD when no currency is supplied.
+      data.price_currency = (price.currency_code || 'USD').toUpperCase();
     } else {
       delete data.price_current;
       delete data.price_currency;
