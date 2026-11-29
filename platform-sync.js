@@ -13,6 +13,9 @@ export async function fetchPublic(url, format = 'text', { itchioCookie = '' } = 
       throw new Error('Cookie-ul itch.io poate fi trimis numai catre itch.io prin HTTPS');
     }
     if (/[\r\n]/.test(itchioCookie)) throw new Error('ITCHIO_COOKIE trebuie sa contina o singura linie');
+    if (/[^\x09\x20-\x7e]/.test(itchioCookie)) {
+      throw new Error('ITCHIO_COOKIE contine caractere nepermise pentru un cookie HTTP');
+    }
     headers.Cookie = itchioCookie;
   }
   for (let attempt = 0; attempt < 3; attempt++) {

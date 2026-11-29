@@ -88,6 +88,8 @@ try {
     await assert.rejects(fetchPublic(target,'text',{itchioCookie:'test_session=placeholder'}));
   }
   await assert.rejects(fetchPublic('https://author.itch.io/game','text',{itchioCookie:'invalid\r\nheader'}));
+  await assert.rejects(fetchPublic('https://author.itch.io/game','text',{itchioCookie:'test_session=\u2026'}),
+    error=>error.message==='ITCHIO_COOKIE contine caractere nepermise pentru un cookie HTTP');
   assert.equal(calls.length,2);
   globalThis.setTimeout = (fn, _ms, ...args) => originalTimeout(fn,0,...args);
   globalThis.fetch = async () => { throw new Error('sensitive request details test_session=placeholder'); };
