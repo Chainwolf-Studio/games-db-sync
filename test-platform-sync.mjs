@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseItchio, fetchGame as itch } from './sync-itchio.js';
+import { parseItchio, fetchPublishedAt, fetchGame as itch } from './sync-itchio.js';
 import { parseGamejolt, fetchGame as gj } from './sync-gamejolt.js';
 import { fetchPublic, columnLetter } from './platform-sync.js';
 
@@ -99,4 +99,39 @@ try {
   globalThis.fetch = originalFetch;
   globalThis.setTimeout = originalTimeout;
 }
-console.log('Platform parsing and authenticated-request checks passed');
+
+const apiFetch = globalThis.fetch;
+const apiRequests = [];
+try {
+  globalThis.fetch = async (url, options) => {
+    apiRequests.push({url:String(url),options});
+    if (String(url).endsWith('/data.json')) return Response.json({id:123});
+    return Response.json({game:{id:123,published_at:'2021-06-30 23:46:45'}});
+  };
+  const metaA='<meta name="itch:path" content="games/123">';
+  const metaB="<meta content='games/123' name='itch:path'>";
+  assert.equal(await fetchPublishedAt('https://author.itch.io/game',metaA,'test-api-key'),'2021-06-30');
+  assert.equal(apiRequests.length,1);
+  assert.equal(apiRequests[0].url,'https://itch.io/api/1/key/game/123');
+  assert.equal(apiRequests[0].options.headers.Authorization,'Bearer test-api-key');
+  assert.equal(apiRequests[0].options.redirect,'error');
+  assert.equal(await fetchPublishedAt('https://author.itch.io/game',metaB,'test-api-key'),'2021-06-30');
+  assert.equal(await fetchPublishedAt('https://author.itch.io/game','','test-api-key'),'2021-06-30');
+  assert.ok(apiRequests.some(request=>request.url==='https://author.itch.io/game/data.json'&&!request.options?.headers?.Authorization));
+  const before = apiRequests.length;
+  assert.equal(await fetchPublishedAt('https://author.itch.io/game',metaA,''),null);
+  assert.equal(apiRequests.length,before);
+  await assert.rejects(fetchPublishedAt('https://evil.example/game',metaA,'test-api-key'));
+  globalThis.fetch = async () => Response.json({errors:['permission denied']});
+  assert.equal(await fetchPublishedAt('https://author.itch.io/game',metaA,'test-api-key'),null);
+  globalThis.fetch = async () => Response.json({game:{id:999,published_at:'2021-06-30 23:46:45'}});
+  assert.equal(await fetchPublishedAt('https://author.itch.io/game',metaA,'test-api-key'),null);
+  globalThis.fetch = async () => Response.json({game:{id:123,published_at:'2021-02-30 12:00:00'}});
+  assert.equal(await fetchPublishedAt('https://author.itch.io/game',metaA,'test-api-key'),null);
+  globalThis.fetch = async () => { throw new Error('private request details test-api-key'); };
+  assert.equal(await fetchPublishedAt('https://author.itch.io/game',metaA,'test-api-key'),null);
+} finally {
+  globalThis.fetch = apiFetch;
+}
+
+console.log('Platform parsing, authentication and publication API checks passed');

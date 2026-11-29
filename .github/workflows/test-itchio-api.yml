@@ -8,38 +8,41 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
-      - name: Verify publication date endpoint
+      - run: npm install
+      - run: node test-platform-sync.mjs
+      - name: Verify publication API integration
         env:
           ITCH_API_KEY: ${{ secrets.ITCH_API_KEY }}
         run: |
           node --input-type=module <<'JS'
+          import {fetchPublishedAt} from './sync-itchio.js';
           try {
-            const key=(process.env.ITCH_API_KEY||'').trim();
-            if(!key) { console.error('ITCH_API_KEY is missing');process.exit(1); }
-            const headers={'User-Agent':'Mozilla/5.0','Authorization':'Bearer '+key};
-            for(const [label,path] of [['credentials','credentials/info'],['publication','game/2443623']]){
-              const response=await fetch('https://itch.io/api/1/key/'+path,{
-                headers,redirect:'error',signal:AbortSignal.timeout(30000)
-              });
-              console.log(label+' HTTP status: '+response.status);
-              const data=await response.json();
-              console.log(label+' API error reported: '+Boolean(data.errors?.length));
-              if(label==='publication'){
-                console.log('published_at available: '+Boolean(data.game?.published_at));
-                if(data.errors?.length){
-                  const error=JSON.stringify(data.errors).toLowerCase();
-                  console.log('Error indicates invalid key: '+/invalid.*key|key.*invalid|authentication/.test(error));
-                  console.log('Error indicates access restriction: '+/permission|access|own|scope/.test(error));
-                }
-              }
-            }
-          } catch {
-            console.error('API verification failed without exposing credentials');
-            process.exitCode=1;
-          }
+            const date=await fetchPublishedAt('https://mikeklubnika.itch.io/buckshot-roulette','<meta content="games/2443623" name="itch:path">');
+            if(!date) throw new Error();
+            console.log('Publication API integration passed');
+          }catch{console.error('Publication API integration failed');process.exitCode=1;}
+          JS
+      - name: Sync Itchio and count extracted dates
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          ITCH_API_KEY: ${{ secrets.ITCH_API_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import {fetchGame} from './sync-itchio.js';
+          import {runSync} from './platform-sync.js';
+          let dates=0,apiDates=0;
+          try {
+            await runSync('Itchio','itchio_url',async url=>{
+              const result=await fetchGame(url);
+              if(result.data.release_date)dates++;
+              if(result.warnings.includes('release_date foloseste published_at din API itch.io'))apiDates++;
+              return result;
+            });
+            console.log('Date extraction summary: '+dates+' total, '+apiDates+' from API');
+          }catch{console.error('Itchio sheet sync failed without exposing credentials');process.exitCode=1;}
           JS

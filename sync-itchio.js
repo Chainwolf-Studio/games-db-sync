@@ -116,6 +116,38 @@ export function parseItchio(html) {
   return { data, warnings };
 }
 
+
+export async function fetchPublishedAt(input, html, apiKey = process.env.ITCH_API_KEY) {
+  if (!apiKey?.trim()) return null;
+  const url = gameUrl(input);
+  try {
+    const $ = load(html || '');
+    let id = $('meta[name="itch:path"]').attr('content')?.match(/^games\/(\d+)$/)?.[1];
+    if (!id) {
+      const metadata = await fetchPublic(url.href + '/data.json', 'json');
+      id = String(metadata.id || '');
+    }
+    if (!/^\d+$/.test(id)) return null;
+    // The legacy route supports Bearer authentication, so the key stays out of the URL.
+    const response = await fetch('https://itch.io/api/1/key/game/' + id, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Authorization: 'Bearer ' + apiKey.trim() },
+      redirect: 'error',
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (data.errors?.length || String(data.game?.id) !== id) return null;
+    const published = data.game?.published_at;
+    if (typeof published !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:[ T]|$)/.test(published)) return null;
+    // Keep the API's calendar date without local timezone conversion.
+    const date = published.slice(0, 10);
+    return isoDate(date) === date ? date : null;
+  } catch {
+    // API errors must never disclose the Authorization header or response body.
+    return null;
+  }
+}
+
 export async function fetchGame(input) {
   const url = gameUrl(input);
   const cookie = (process.env.ITCHIO_COOKIE || '').trim();
@@ -131,6 +163,17 @@ export async function fetchGame(input) {
   if (!html) html = await fetchPublic(url.href);
   const parsed = parseItchio(html);
   if (authenticationWarning) parsed.warnings.push(authenticationWarning);
+  if (!parsed.data.release_date && process.env.ITCH_API_KEY?.trim()) {
+    const published = await fetchPublishedAt(url.href, html);
+    if (published) {
+      parsed.data.release_date = published;
+      parsed.warnings = parsed.warnings.filter(message =>
+        message !== 'data lansarii indisponibila, valoarea existenta pastrata');
+      parsed.warnings.push('release_date foloseste published_at din API itch.io');
+    } else {
+      parsed.warnings.push('published_at indisponibil prin API itch.io');
+    }
+  }
   return parsed;
 }
 
