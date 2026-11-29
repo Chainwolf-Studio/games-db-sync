@@ -33,7 +33,6 @@ jobs:
       - name: Run sync
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
-          ITCHIO_COOKIE: ${{ secrets.ITCHIO_COOKIE }}
           LIMIT: ${{ github.event.inputs.limit }}
           NEW_ONLY: ${{ github.event.inputs.new_only }}
         run: node sync-itchio.js
