@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { parseItchio, fetchPublishedAt, fetchGame as itch } from './sync-itchio.js';
 import { parseGamejolt, fetchGame as gj } from './sync-gamejolt.js';
-import { fetchPublic, columnLetter } from './platform-sync.js';
+import { convertPriceToEur, fetchPublic, columnLetter } from './platform-sync.js';
 
 const panel = '<h1 class="game_title">Game &amp; Test</h1><div class="game_info_panel_widget"><table><tr><td>Status</td><td>In development</td></tr><tr><td>Author</td><td>Studio</td></tr></table></div>';
 const offer = price => '<script type="application/ld+json">'+JSON.stringify({'@type':'Product',offers:{price,priceCurrency:'USD'}})+'</script>';
@@ -56,8 +56,9 @@ assert.equal(result.data.followers,12);
 assert.equal(result.data.view_count,123456);
 assert.equal(result.data.comment_count,0);
 assert.equal(result.data.like_count,0);
-assert.equal(result.data.release_date,'');
-assert.equal(result.data.published_date,'2020-09-13');
+assert.equal(result.data.release_date,'2020-09-13');
+assert.equal(result.data.published_date,undefined);
+assert.equal(parseGamejolt({game}).data.release_date,'2020-09-13');
 assert.equal(parseGamejolt({game}).data.price_current,undefined);
 const full={...pack,title:'Game'};
 const paid={...overview,packages:[full],sellables:[{type:'paid',title:'Game',resource:full,pricings:[{amount:799,currency_code:'USD'}]}]};
@@ -134,4 +135,26 @@ try {
   globalThis.fetch = apiFetch;
 }
 
-console.log('Platform parsing, authentication and publication API checks passed');
+
+const currencyFetch = globalThis.fetch;
+let currencyRequests = 0;
+try {
+  globalThis.fetch = async () => { currencyRequests++; return Response.json({rates:{USD:1.25,GBP:0.8}}); };
+  const conversion = (price,currency) => convertPriceToEur({data:{price_current:price,price_currency:currency},warnings:[]});
+  let converted=await conversion('10,00','USD');
+  assert.equal(converted.data.price_current,'8,00 €');
+  assert.equal(converted.data.price_currency,'EUR');
+  assert.equal((await conversion('10,00','GBP')).data.price_current,'12,50 €');
+  assert.equal((await conversion('10,00','EUR')).data.price_current,'10,00 €');
+  assert.equal((await conversion('0,00','USD')).data.price_current,'Free');
+  assert.deepEqual((await conversion('Free','USD')).data,{price_current:'Free',price_currency:'EUR'});
+  assert.deepEqual((await conversion('','')).data,{price_current:'',price_currency:''});
+  converted=await conversion('10,00','XYZ');
+  assert.equal(converted.data.price_current,undefined);
+  assert.equal(converted.data.price_currency,undefined);
+  assert.equal(converted.warnings.length,1);
+  assert.equal((await conversion('invalid','USD')).data.price_current,undefined);
+  assert.equal(currencyRequests,1);
+} finally { globalThis.fetch=currencyFetch; }
+
+console.log('Platform parsing, API dates and EUR conversion checks passed');

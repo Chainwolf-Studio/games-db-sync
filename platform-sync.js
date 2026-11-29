@@ -57,6 +57,44 @@ export function columnLetter(index) {
   return result;
 }
 
+
+let exchangeRates;
+async function getCurrencyToEur(currency) {
+  if (currency === 'EUR') return 1;
+  exchangeRates ??= (async () => {
+    try {
+      const response = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR', {
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.ok) return (await response.json()).rates;
+    } catch { /* A failed rate lookup leaves existing price cells intact. */ }
+    return null;
+  })();
+  const rate = (await exchangeRates)?.[currency];
+  return Number.isFinite(rate) && rate > 0 ? 1 / rate : null;
+}
+
+export async function convertPriceToEur(result) {
+  const { data, warnings } = result;
+  if (data.price_current === undefined || data.price_current === null || data.price_current === '') return result;
+  if (data.price_current === 'Free') {
+    data.price_currency = 'EUR';
+    return result;
+  }
+  const amount = Number(String(data.price_current).replace(',', '.'));
+  const currency = String(data.price_currency || '').toUpperCase();
+  const rate = await getCurrencyToEur(currency);
+  if (!Number.isFinite(amount) || amount < 0 || rate === null) {
+    delete data.price_current;
+    delete data.price_currency;
+    warnings.push('conversie EUR indisponibila, pretul anterior pastrat');
+    return result;
+  }
+  data.price_current = amount === 0 ? 'Free' : (amount * rate).toFixed(2).replace('.', ',') + ' €';
+  data.price_currency = 'EUR';
+  return result;
+}
+
 export async function runSync(sheetName, urlColumn, fetchGame) {
   const limit = Number(process.env.LIMIT || 0);
   if (!Number.isInteger(limit) || limit < 0) throw new Error('LIMIT trebuie sa fie un intreg pozitiv sau 0');

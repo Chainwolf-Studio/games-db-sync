@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { fetchPublic, isoDate, runSync } from './platform-sync.js';
+import { convertPriceToEur, fetchPublic, isoDate, runSync } from './platform-sync.js';
 
 function gameId(input) {
   const url = new URL(input);
@@ -19,7 +19,7 @@ export function parseGamejolt(payload, overview) {
     name: game.title,
     capsule_image: game.thumbnail_media_item?.img_url || game.img_thumbnail || game.header_media_item?.img_url || '',
     developer: game.developer?.display_name || game.developer?.name || game.developer?.username || '',
-    published_date: isoDate(game.published_on),
+    release_date: isoDate(game.published_on) || undefined,
     development_stage: game.canceled ? 'Canceled' : stages[game.development_status] || '',
     engine: game.creation_tool === 'other' ? game.creation_tool_other || game.creation_tool_human || '' : game.creation_tool_human || game.creation_tool || '',
   };
@@ -66,10 +66,6 @@ export function parseGamejolt(payload, overview) {
     data.price_current = 'Free';
   }
 
-  // Game Jolt's Published On is the page date. Keep release_date for an
-  // explicit full-game release date rather than a demo or latest build date.
-  const releaseDate = overview.microdata?.releaseDate || overview.microdata?.dateReleased;
-  data.release_date = isoDate(releaseDate);
   return { data, warnings };
 }
 
@@ -84,7 +80,7 @@ export async function fetchGame(input) {
     if (!result.payload || !Number.isInteger(result.payload.profileCount)) throw new Error('Statistici lipsa');
     overview = result.payload;
   } catch { /* Preserve existing overview-dependent cells on temporary failures. */ }
-  return parseGamejolt(payload, overview);
+  return convertPriceToEur(parseGamejolt(payload, overview));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

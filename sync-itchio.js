@@ -1,6 +1,6 @@
 import { load } from 'cheerio';
 import { pathToFileURL } from 'node:url';
-import { fetchPublic, isoDate, runSync } from './platform-sync.js';
+import { convertPriceToEur, fetchPublic, isoDate, runSync } from './platform-sync.js';
 
 function gameUrl(input) {
   const url = new URL(input);
@@ -174,7 +174,7 @@ export async function fetchGame(input) {
       parsed.warnings.push('published_at indisponibil prin API itch.io');
     }
   }
-  return parsed;
+  return convertPriceToEur(parsed);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
