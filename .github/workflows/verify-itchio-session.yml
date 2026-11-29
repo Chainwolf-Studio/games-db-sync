@@ -1,0 +1,61 @@
+name: Verify Itchio session and sync
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-itchio-session.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install
+      - run: node test-platform-sync.mjs
+      - name: Verify session without exposing credentials
+        env:
+          ITCHIO_COOKIE: ${{ secrets.ITCHIO_COOKIE }}
+        run: |
+          node --input-type=module <<'JS'
+          import {fetchPublic} from './platform-sync.js';
+          import {parseItchio} from './sync-itchio.js';
+          try {
+            const cookie=(process.env.ITCHIO_COOKIE||'').trim();
+            if(!cookie) {
+              console.error('Session secret is missing');
+              process.exit(1);
+            }
+            if(/[\r\n]/.test(cookie)||/[^\x09\x20-\x7e]/.test(cookie)) {
+              console.error('Session secret has invalid HTTP header characters');
+              process.exit(1);
+            }
+            const response=await fetch('https://itch.io/dashboard',{
+              headers:{'User-Agent':'Mozilla/5.0 (compatible; GamesDBSync/1.0)',Cookie:cookie},
+              redirect:'manual',signal:AbortSignal.timeout(30000)
+            });
+            const destination=new URL(response.headers.get('location')||'/dashboard','https://itch.io');
+            const loginRedirect=/login|signin/i.test(destination.pathname);
+            console.log('Account HTTP status: '+response.status);
+            console.log('Account redirected to login: '+loginRedirect);
+            await response.body?.cancel();
+            const html=await fetchPublic('https://mikeklubnika.itch.io/buckshot-roulette','text',{itchioCookie:cookie});
+            const {data}=parseItchio(html);
+            const visible=Boolean(data.release_date);
+            console.log('Authenticated publication date available: '+visible);
+            if(loginRedirect||!visible) {
+              console.error('Session verification failed');
+              process.exitCode=1;
+            } else console.log('Session verification passed');
+          } catch {
+            console.error('Session verification request failed without exposing credentials');
+            process.exitCode=1;
+          }
+          JS
+      - name: Sync authenticated Itchio data
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          ITCHIO_COOKIE: ${{ secrets.ITCHIO_COOKIE }}
+        run: node sync-itchio.js
