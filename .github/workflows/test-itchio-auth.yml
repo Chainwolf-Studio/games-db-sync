@@ -1,0 +1,51 @@
+name: Test authenticated Itchio dates
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/test-itchio-auth.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install
+      - run: node test-platform-sync.mjs
+      - name: Verify authenticated publication date
+        env:
+          ITCHIO_COOKIE: ${{ secrets.ITCHIO_COOKIE }}
+        run: |
+          node --input-type=module <<'JS'
+          import {fetchPublic} from './platform-sync.js';
+          import {parseItchio} from './sync-itchio.js';
+          try {
+            const cookie=(process.env.ITCHIO_COOKIE||'').trim();
+            if(!cookie) {
+              console.error('ITCHIO_COOKIE is missing');
+              process.exit(1);
+            }
+            if(/[\r\n]/.test(cookie)||/[^\x09\x20-\x7e]/.test(cookie)) {
+              console.error('ITCHIO_COOKIE has invalid HTTP header characters');
+              process.exit(1);
+            }
+            const html=await fetchPublic('https://mikeklubnika.itch.io/buckshot-roulette','text',{itchioCookie:cookie});
+            const {data}=parseItchio(html);
+            if(!data.release_date) {
+              console.error('The publication date is not visible with this session');
+              process.exit(1);
+            }
+            console.log('Authenticated publication date retrieval passed');
+          } catch {
+            console.error('Authenticated request failed without exposing session details');
+            process.exitCode=1;
+          }
+          JS
+      - name: Sync authenticated Itchio data
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          ITCHIO_COOKIE: ${{ secrets.ITCHIO_COOKIE }}
+        run: node sync-itchio.js
