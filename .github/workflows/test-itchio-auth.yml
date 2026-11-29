@@ -34,6 +34,39 @@ jobs:
             process.exitCode=1;
           }
           JS
+      - name: Diagnose authentication response safely
+        if: failure()
+        env:
+          ITCHIO_COOKIE: ${{ secrets.ITCHIO_COOKIE }}
+        run: |
+          node --input-type=module <<'JS'
+          import {load} from 'cheerio';
+          const cookie=(process.env.ITCHIO_COOKIE||'').trim();
+          console.log(cookie ? 'Session secret is present' : 'Session secret is missing');
+          console.log(/[\r\n]/.test(cookie) ? 'Cookie contains line breaks' : 'Cookie has no line breaks');
+          console.log(/^cookie:/i.test(cookie) ? 'Cookie includes header label' : 'Cookie value has no header label');
+          try {
+            const response=await fetch('https://mikeklubnika.itch.io/buckshot-roulette',{
+              headers:{'User-Agent':'Mozilla/5.0 (compatible; GamesDBSync/1.0)',Cookie:cookie},
+              redirect:'manual',signal:AbortSignal.timeout(30000)
+            });
+            console.log('Authentication HTTP status: '+response.status);
+            const location=response.headers.get('location');
+            if(location){
+              const destination=new URL(location,'https://mikeklubnika.itch.io/buckshot-roulette');
+              console.log('Redirect remains on itch.io: '+(destination.protocol==='https:'&&(destination.hostname==='itch.io'||destination.hostname.endsWith('.itch.io'))));
+              console.log('Redirect points to sign-in: '+/login|signin/i.test(destination.pathname));
+            }
+            if(response.ok){
+              const $=load(await response.text());
+              const labels=$('.game_info_panel_widget tr').map((i,e)=>$(e).children('td').first().text().trim()).get();
+              console.log('Publication field visible: '+labels.includes('Published'));
+              console.log('Release field visible: '+labels.includes('Release date'));
+            }
+          } catch(error) {
+            console.log('Authenticated request failed with error type: '+error.name);
+          }
+          JS
       - name: Sync authenticated Itchio data
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
