@@ -4,11 +4,23 @@ const SPREADSHEET_ID = '1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
 const UA = 'Mozilla/5.0 (compatible; GamesDBSync/1.0)';
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function fetchPublic(url, format = 'text') {
+export async function fetchPublic(url, format = 'text', { itchioCookie = '' } = {}) {
+  const target = new URL(url);
+  const headers = { 'User-Agent': UA, Accept: format === 'json' ? 'application/json' : 'text/html' };
+  if (itchioCookie) {
+    if (target.protocol !== 'https:' || target.username || target.password || target.port ||
+        !(target.hostname === 'itch.io' || /^[a-z0-9-]+\.itch\.io$/.test(target.hostname))) {
+      throw new Error('Cookie-ul itch.io poate fi trimis numai catre itch.io prin HTTPS');
+    }
+    if (/[\r\n]/.test(itchioCookie)) throw new Error('ITCHIO_COOKIE trebuie sa contina o singura linie');
+    headers.Cookie = itchioCookie;
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const response = await fetch(url, {
-        headers: { 'User-Agent': UA, Accept: format === 'json' ? 'application/json' : 'text/html' },
+        headers,
+        // Refuse redirects on authenticated requests so the session cannot be forwarded.
+        redirect: itchioCookie ? 'error' : 'follow',
         signal: AbortSignal.timeout(30000),
       });
       if (response.ok) return format === 'json' ? await response.json() : await response.text();
@@ -18,7 +30,11 @@ export async function fetchPublic(url, format = 'text') {
       }
       if (attempt === 2) throw new Error(`HTTP ${response.status} dupa 3 incercari`);
     } catch (error) {
-      if (attempt === 2 || /^Pagina inexistenta|^Acces refuzat/.test(error.message)) throw error;
+      if (attempt === 2 || /^Pagina inexistenta|^Acces refuzat/.test(error.message)) {
+        // Network/header errors may include request details. Keep authenticated failures generic.
+        if (itchioCookie) throw new Error('Cererea autentificata itch.io a esuat');
+        throw error;
+      }
     }
     await sleep(2000 * (attempt + 1));
   }

@@ -118,7 +118,20 @@ export function parseItchio(html) {
 
 export async function fetchGame(input) {
   const url = gameUrl(input);
-  return parseItchio(await fetchPublic(url.href));
+  const cookie = (process.env.ITCHIO_COOKIE || '').trim();
+  let html;
+  let authenticationWarning;
+  if (cookie) {
+    try {
+      html = await fetchPublic(url.href, 'text', { itchioCookie: cookie });
+    } catch {
+      authenticationWarning = 'autentificare indisponibila, verifica sau reinnoieste ITCHIO_COOKIE';
+    }
+  }
+  if (!html) html = await fetchPublic(url.href);
+  const parsed = parseItchio(html);
+  if (authenticationWarning) parsed.warnings.push(authenticationWarning);
+  return parsed;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { parseItchio, fetchGame as itch } from './sync-itchio.js';
 import { parseGamejolt, fetchGame as gj } from './sync-gamejolt.js';
-import { columnLetter } from './platform-sync.js';
+import { fetchPublic, columnLetter } from './platform-sync.js';
 
 const panel = '<h1 class="game_title">Game &amp; Test</h1><div class="game_info_panel_widget"><table><tr><td>Status</td><td>In development</td></tr><tr><td>Author</td><td>Studio</td></tr></table></div>';
 const offer = price => '<script type="application/ld+json">'+JSON.stringify({'@type':'Product',offers:{price,priceCurrency:'USD'}})+'</script>';
@@ -70,4 +70,31 @@ for(const url of ['https://evil.example/game','http://a.itch.io/game','https://a
 await assert.rejects(gj('https://evil.example/games/game/1'));
 assert.equal(columnLetter(26),'AA');
 assert.equal(columnLetter(701),'ZZ');
-console.log('Platform parsing and input checks passed');
+
+const originalFetch = globalThis.fetch;
+const originalTimeout = globalThis.setTimeout;
+const calls = [];
+try {
+  globalThis.fetch = async (url, options) => {
+    calls.push({url:String(url),options});
+    return new Response('{"ok":true}');
+  };
+  await fetchPublic('https://author.itch.io/game', 'text', {itchioCookie:'test_session=placeholder'});
+  assert.equal(calls[0].options.headers.Cookie,'test_session=placeholder');
+  assert.equal(calls[0].options.redirect,'error');
+  await fetchPublic('https://gamejolt.com/site-api/test','json').catch(()=>{});
+  assert.equal(calls[1].options.headers.Cookie,undefined);
+  for (const target of ['https://evil.example/game','http://author.itch.io/game','https://author.itch.io.evil.example/game']) {
+    await assert.rejects(fetchPublic(target,'text',{itchioCookie:'test_session=placeholder'}));
+  }
+  await assert.rejects(fetchPublic('https://author.itch.io/game','text',{itchioCookie:'invalid\r\nheader'}));
+  assert.equal(calls.length,2);
+  globalThis.setTimeout = (fn, _ms, ...args) => originalTimeout(fn,0,...args);
+  globalThis.fetch = async () => { throw new Error('sensitive request details test_session=placeholder'); };
+  await assert.rejects(fetchPublic('https://author.itch.io/game','text',{itchioCookie:'test_session=placeholder'}),
+    error=>error.message==='Cererea autentificata itch.io a esuat');
+} finally {
+  globalThis.fetch = originalFetch;
+  globalThis.setTimeout = originalTimeout;
+}
+console.log('Platform parsing and authenticated-request checks passed');
