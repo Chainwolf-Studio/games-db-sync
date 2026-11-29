@@ -1,0 +1,24 @@
+name: Weekly Itchio and GameJolt sync
+
+on:
+  schedule:
+    - cron: '17 2 * * 0'
+      timezone: Europe/Bucharest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: games-db-sheets-sync
+  queue: max
+
+jobs:
+  itchio:
+    uses: ./.github/workflows/sync-itchio.yml
+    secrets: inherit
+
+  gamejolt:
+    needs: itchio
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/sync-gamejolt.yml
+    secrets: inherit
