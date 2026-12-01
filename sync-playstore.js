@@ -44,7 +44,7 @@ async function fetchGame(pkg) {
     const g = await gplay.app({ appId: pkg, lang: LANG, country: COUNTRY });
     return {
       name: g.title || '',
-      developer: g.developer || '',
+      publisher: g.developer || '',
       price: g.free ? 'Free' : (g.currency === 'EUR' && Number.isFinite(g.price)
         ? `${g.price.toFixed(2).replace('.', ',')} €` : ''),
       is_free: !!g.free,
