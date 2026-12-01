@@ -131,7 +131,7 @@ async function fetchGame(url) {
   if (!out.name) return null;
 
   const pub = grabStr('publisherName');
-  if (pub) { out.publisher = pub; out.developer = pub; }
+  if (pub) out.publisher = pub;
 
   const rd = j.match(/\\?"releaseDate\\?":\\?"(\d{4}-\d{2}-\d{2})/);
   if (rd) out.release_date = rd[1];
