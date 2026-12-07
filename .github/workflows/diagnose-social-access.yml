@@ -101,3 +101,13 @@ jobs:
           try: asyncio.run(main())
           except Exception as error: emit('X diagnostic exception: '+type(error).__name__)
           PY
+      - name: Verify actual X integration
+        env:
+          X_COOKIES: ${{ secrets.X_COOKIES }}
+          DO_NOT_TRACK: '1'
+        run: |
+          node --input-type=module <<'JS'
+          import {twitterFollowers} from './social-followers.js';
+          const value=await twitterFollowers('nasa');
+          console.log('X integration count received: '+Number.isInteger(value));
+          JS
