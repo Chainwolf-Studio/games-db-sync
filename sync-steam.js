@@ -10,6 +10,7 @@
  */
 
 import { google } from 'googleapis';
+import { instagramFollowers, tiktokFollowers, twitterFollowers } from './social-followers.js';
 import { extractSocial, blueskyFollowers, discordMembers, youtubeSubscribers, twitchFollowers } from './social-media.js';
 
 const SPREADSHEET_ID = '1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
@@ -109,7 +110,11 @@ async function fetchSocial(appid){
   const discord_members = await discordMembers(social._discord);
   const twitch_followers = await twitchFollowers(social._twitch);
 
-  return {
+  const twitter_followers = await twitterFollowers(social._twitter);
+  const instagram_followers = await instagramFollowers(social._instagram);
+  const tiktok_followers = await tiktokFollowers(social._tiktok);
+
+  const out = {
     has_website: social.has_website, has_twitter: social.has_twitter,
     has_instagram: social.has_instagram, has_youtube: social.has_youtube,
     has_discord: social.has_discord, has_bluesky: social.has_bluesky, has_facebook: social.has_facebook,
@@ -117,12 +122,13 @@ async function fetchSocial(appid){
     youtube_subscribers: youtube_subscribers,
     bluesky_followers: bluesky_followers,
     discord_members: discord_members,
-    twitter_followers: 0,
-    instagram_followers: 0,
     facebook_followers: 0,
-    tiktok_followers: 0,
     twitch_followers: twitch_followers
   };
+  for (const [field, value] of Object.entries({ twitter_followers, instagram_followers, tiktok_followers })) {
+    if (value !== null) out[field] = value;
+  }
+  return out;
 }
 
 async function fetchGame(appid){
