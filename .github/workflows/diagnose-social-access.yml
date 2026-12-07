@@ -16,25 +16,6 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: python -m pip install -r requirements-social.txt
-      - name: Instagram public endpoint status
-        run: |
-          node --input-type=module <<'JS'
-          try {
-            const r=await fetch('https://i.instagram.com/api/v1/users/web_profile_info/?username=nasa',{
-              headers:{'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36','x-ig-app-id':'936619743392459','X-Requested-With':'XMLHttpRequest','Accept-Language':'en-US,en;q=0.9'},
-              signal:AbortSignal.timeout(20000)
-            });
-            console.log('IG HTTP: '+r.status);
-            console.log('IG login redirect: '+r.url.includes('/accounts/login'));
-            const body=await r.text(); let data=null;
-            try {data=JSON.parse(body)}catch{}
-            console.log('IG JSON response: '+Boolean(data));
-            console.log('IG login required: '+Boolean(data?.require_login || data?.message==='login_required'));
-            console.log('IG challenge: '+Boolean(data?.challenge || data?.checkpoint_url));
-            console.log('IG throttling message: '+/please wait|try again later|rate limit/i.test(String(data?.message||'')));
-            console.log('IG follower field present: '+Number.isInteger(data?.data?.user?.edge_followed_by?.count));
-          }catch(e){console.log('IG transport failure: '+e.name)}
-          JS
       - name: X controlled diagnostic
         env:
           X_COOKIES: ${{ secrets.X_COOKIES }}
@@ -42,6 +23,7 @@ jobs:
         run: |
           python - <<'PY'
           import asyncio,os,tempfile,re
+          from urllib.parse import urlparse
           from http.cookies import SimpleCookie
           from importlib.metadata import version
           from loguru import logger
@@ -73,6 +55,14 @@ jobs:
                       return response
                   except Exception as error:
                       emit('X request exception: '+type(error).__name__)
+                      response=getattr(error,'response',None)
+                      if response is not None:
+                          emit('X failed HTTP: '+str(response.status_code))
+                          host=urlparse(str(response.url)).hostname
+                          stage='web page bootstrap' if host in ('x.com','twitter.com') else 'JavaScript asset' if host=='abs.twimg.com' else 'other service'
+                          emit('X failed stage: '+stage)
+                          emit('X Cloudflare response header: '+str('cf-ray' in response.headers))
+                          emit('X challenge page: '+str('challenge-platform' in response.text or 'Just a moment' in response.text))
                       text=str(error).lower()
                       for token in ('cloudflare','logged-out','signing','verification key','animation','connect','timeout','curl','impersonat','unexpected keyword','has no attribute','not found','certificate'):
                           if token in text: emit('X request detail: '+token)
@@ -101,13 +91,3 @@ jobs:
           try: asyncio.run(main())
           except Exception as error: emit('X diagnostic exception: '+type(error).__name__)
           PY
-      - name: Verify actual X integration
-        env:
-          X_COOKIES: ${{ secrets.X_COOKIES }}
-          DO_NOT_TRACK: '1'
-        run: |
-          node --input-type=module <<'JS'
-          import {twitterFollowers} from './social-followers.js';
-          const value=await twitterFollowers('nasa');
-          console.log('X integration count received: '+Number.isInteger(value));
-          JS
