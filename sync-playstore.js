@@ -9,6 +9,7 @@
 
 import gplay from 'google-play-scraper';
 import { google } from 'googleapis';
+import { packageId } from './playstore-discovery.js';
 
 // ---- Config ----
 const SPREADSHEET_ID = '1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
@@ -31,22 +32,16 @@ function getAuth() {
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // Extrage package id din URL sau accepta direct package id
-function extractPkg(raw) {
-  raw = String(raw || '').trim();
-  const m = raw.match(/[?&]id=([a-zA-Z0-9._]+)/);
-  if (m) return m[1];
-  if (/^[a-zA-Z0-9._]+$/.test(raw) && raw.includes('.')) return raw;
-  return null;
-}
 
 async function fetchGame(pkg) {
   try {
     const g = await gplay.app({ appId: pkg, lang: LANG, country: COUNTRY });
     return {
+      package_id: pkg,
       name: g.title || '',
       publisher: g.developer || '',
       price: g.free ? 'Free' : (g.currency === 'EUR' && Number.isFinite(g.price)
-        ? `${g.price.toFixed(2).replace('.', ',')} €` : ''),
+        ? `${g.price.toFixed(2).replace('.', ',')} €` : undefined),
       is_free: !!g.free,
       rating: (typeof g.score === 'number') ? Math.round(g.score * 10) / 10 : '',
       rating_count: (typeof g.ratings === 'number') ? g.ratings : '',
@@ -55,6 +50,7 @@ async function fetchGame(pkg) {
       category: g.genre || '',
       release_date: g.released || '',
       icon: g.icon || '',
+      capsule_image: g.headerImage || g.icon || '',
       in_app_purchases: g.offersIAP ? 'TRUE' : 'FALSE',
       contains_ads: g.adSupported ? 'TRUE' : 'FALSE',
       version: g.version || '',
@@ -93,17 +89,17 @@ async function main() {
     if (LIMIT > 0 && processed >= LIMIT) break;
 
     const raw = rows[r][col['package_id']] || '';
-    const pkg = extractPkg(raw);
+    const pkg = packageId(raw) || packageId(rows[r][col['url']]);
     if (!pkg) continue;
 
     if (NEW_ONLY && col['name'] !== undefined && String(rows[r][col['name']]||'').trim() !== '') continue;
-    console.log(`[${r}] ${pkg} ...`);
+    console.log('Actualizare intrare Play Store...');
     const data = await fetchGame(pkg);
 
     if (data) {
       // Pentru fiecare camp recunoscut care are coloana, pregatim update-ul
       Object.keys(data).forEach(key => {
-        if (col[key] === undefined) return;
+        if (col[key] === undefined || data[key] === undefined) return;
         const colLetter = columnLetter(col[key]);
         updates.push({
           range: `${SHEET_NAME}!${colLetter}${r + 1}`,
@@ -117,7 +113,7 @@ async function main() {
         updates.push({ range: `${SHEET_NAME}!${columnLetter(col['last_synced'])}${r + 1}`, values: [[now]] });
       }
       processed++;
-      console.log(`    OK: ${data.name}`);
+      console.log('    OK');
     } else {
       failed++;
       if (col['sync_status'] !== undefined) {
@@ -152,4 +148,4 @@ function columnLetter(idx) {
   return s;
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+main().catch(() => { console.error('Sincronizarea Play Store a esuat.'); process.exit(1); });

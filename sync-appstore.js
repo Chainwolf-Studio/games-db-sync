@@ -4,12 +4,13 @@
  */
 
 import { google } from 'googleapis';
+import { appstoreId, lookupApple } from './appstore-discovery.js';
 
 const SPREADSHEET_ID = '1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
 const SHEET_NAME = 'AppStore';
 const COUNTRY = 'DE';      // DE = preturi in EUR
 const LANG = 'en_us';
-const SLEEP_MS = 1000;
+const SLEEP_MS = 3500;
 const LIMIT = parseInt(process.env.LIMIT || '0', 10);
 const NEW_ONLY = process.env.NEW_ONLY === '1';  // 1 = proceseaza doar randuri fara 'name'
 
@@ -23,13 +24,10 @@ function getAuth() {
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function fetchApp(id) {
-  const url = `https://itunes.apple.com/lookup?id=${encodeURIComponent(id)}&country=${COUNTRY}&lang=${LANG}`;
   try {
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const js = await res.json();
-    if (!js.results || !js.results.length) return null;
-    const a = js.results[0];
+    const results = await lookupApple(id);
+    const a = results.find(item => String(item.trackId) === id && item.wrapperType === 'software');
+    if (!a) return null;
 
     const icon = a.artworkUrl512 || a.artworkUrl100 || a.artworkUrl60 || '';
     let release = '';
@@ -38,7 +36,7 @@ async function fetchApp(id) {
     let priceText = a.formattedPrice || '';
     const priceNum = (typeof a.price === 'number') ? a.price : null;
     const isFree = (priceNum === 0) || /free|gratis/i.test(priceText);
-    if (!priceText && isFree) priceText = 'Free';
+    priceText = isFree ? 'Free' : a.currency === 'EUR' ? priceText : undefined;
 
     // Categorie curata: scoatem "Games", pastram subcategoriile
     const catList = Array.isArray(a.genres) ? a.genres.filter(x => x && x.toLowerCase() !== 'games') : [];
@@ -51,9 +49,12 @@ async function fetchApp(id) {
     const iap = isFree ? 'TRUE' : '';  // gol la platite -> completare manuala
 
     return {
+      appstore_id: id,
       name: a.trackName || '',
       icon: icon,
-      url: a.trackViewUrl || '',
+      capsule_image: icon,
+      url: a.trackViewUrl || `https://apps.apple.com/de/app/id${id}`,
+      publisher: a.artistName || a.sellerName || '',
       developer: a.artistName || a.sellerName || '',
       release_date: release,
       price: priceText,
@@ -83,16 +84,17 @@ async function main() {
 
   for (let r = 1; r < rows.length; r++) {
     if (LIMIT > 0 && processed >= LIMIT) break;
-    const id = String(rows[r][col['appstore_id']] || '').trim();
-    if (!/^\d+$/.test(id)) continue;
+    const id = appstoreId(rows[r][col['appstore_id']]) || appstoreId(rows[r][col['url']]);
+    if (!id) continue;
 
     if (NEW_ONLY && col['name'] !== undefined && String(rows[r][col['name']]||'').trim() !== '') continue;
-    console.log(`[${r}] ${id} ...`);
+    console.log('Actualizare intrare App Store...');
     const data = await fetchApp(id);
 
     if (data) {
       Object.keys(data).forEach(key => {
-        if (col[key] === undefined) return;
+        if (col[key] === undefined || data[key] === undefined) return;
+        if (['developer', 'in_app_purchases'].includes(key) && String(rows[r][col[key]] || '').trim()) return;
         // nu scrie IAP gol peste valoare manuala existenta
         if (key === 'in_app_purchases' && data[key] === '') return;
         updates.push({ range: `${SHEET_NAME}!${colLetter(col[key])}${r + 1}`, values: [[data[key]]] });
@@ -100,7 +102,7 @@ async function main() {
       if (col['sync_status'] !== undefined) updates.push({ range: `${SHEET_NAME}!${colLetter(col['sync_status'])}${r + 1}`, values: [['OK']] });
       if (col['last_synced'] !== undefined) updates.push({ range: `${SHEET_NAME}!${colLetter(col['last_synced'])}${r + 1}`, values: [[now]] });
       processed++;
-      console.log(`    OK: ${data.name}`);
+      console.log('    OK');
     } else {
       failed++;
       if (col['sync_status'] !== undefined) updates.push({ range: `${SHEET_NAME}!${colLetter(col['sync_status'])}${r + 1}`, values: [['Not found']] });
@@ -124,4 +126,4 @@ function colLetter(idx) {
   return s;
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+main().catch(() => { console.error('Sincronizarea App Store a esuat.'); process.exit(1); });

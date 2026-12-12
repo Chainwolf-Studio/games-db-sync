@@ -3,6 +3,10 @@ name: Sync App Store
 on:
   workflow_dispatch:
     inputs:
+      developer_url:
+        description: 'Optional: link developer de adaugat/verificat'
+        required: false
+        default: ''
       limit:
         description: 'Cate jocuri (0 = toate, 2 pentru test)'
         required: false
@@ -26,9 +30,22 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
       - run: npm install
+      - name: Test discovery
+        run: node --test test-mobile-discovery.mjs
+      - name: Discover developer catalogs
+        id: discovery
+        continue-on-error: true
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          DEVELOPER_URL: ${{ github.event.inputs.developer_url }}
+        run: node sync-appstore-developers.js
       - name: Run sync
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
           LIMIT: ${{ github.event.inputs.limit }}
           NEW_ONLY: ${{ github.event.inputs.new_only }}
         run: node sync-appstore.js
+
+      - name: Report incomplete discovery
+        if: ${{ always() && steps.discovery.outcome == 'failure' }}
+        run: exit 1
