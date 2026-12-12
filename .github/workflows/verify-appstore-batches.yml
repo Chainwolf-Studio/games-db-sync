@@ -1,0 +1,87 @@
+name: Verify App Store batch sync
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-appstore-batches.yml']
+permissions:
+  contents: read
+concurrency:
+  group: games-db-sheets-sync
+  queue: max
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - run: npm install
+      - run: node --test test-mobile-discovery.mjs test-appstore-sync.mjs
+      - name: Verify live public multi-ID lookup
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {discoverApple} from './appstore-discovery.js';
+          import {lookupAppBatch} from './appstore-sync.js';
+          const catalog=await discoverApple('1481830022');
+          assert(catalog.ids.length>1&&catalog.ids.length<=50);
+          await new Promise(r=>setTimeout(r,3500));
+          const found=await lookupAppBatch(catalog.ids);
+          for(const id of catalog.ids)assert(found.has(id));
+          console.log('Public Apple multi-ID lookup verified.');
+          JS
+      - name: Capture main schema and existing manual cells
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          node --input-type=module <<'JS'
+          import {google} from 'googleapis';
+          import fs from 'node:fs/promises';
+          import path from 'node:path';
+          try{
+            const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets.readonly']});
+            const sheets=google.sheets({version:'v4',auth});
+            const r=await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:'AppStore',valueRenderOption:'UNFORMATTED_VALUE'});
+            await fs.writeFile(path.join(process.env.RUNNER_TEMP,'apple-batch-baseline.json'),JSON.stringify(r.data.values||[]));
+            console.log('Baseline captured without publishing spreadsheet contents.');
+          }catch{console.error('Baseline capture failed.');process.exitCode=1;}
+          JS
+      - name: Sync App Store in saved batches
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          LIMIT: '0'
+          NEW_ONLY: '0'
+        run: node sync-appstore.js
+      - name: Verify refreshed rows and manual preservation
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {google} from 'googleapis';
+          import fs from 'node:fs/promises';
+          import path from 'node:path';
+          import {appstoreId} from './appstore-discovery.js';
+          try{
+            const filename=path.join(process.env.RUNNER_TEMP,'apple-batch-baseline.json');
+            const before=JSON.parse(await fs.readFile(filename,'utf8'));
+            const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets.readonly']});
+            const sheets=google.sheets({version:'v4',auth});
+            const r=await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:'AppStore',valueRenderOption:'UNFORMATTED_VALUE'});
+            const after=r.data.values||[],headers=before[0].map(h=>String(h).trim());
+            assert.deepEqual(after[0],before[0]);assert.equal(after.length,before.length);
+            const owned=new Set(['appstore_id','url','name','publisher','release_date','icon','capsule_image','price','rating_count','rating_score','category','in_app_purchases','developer','sync_status','last_synced']);
+            for(let row=1;row<before.length;row++){
+              const id=appstoreId(before[row][headers.indexOf('appstore_id')])||appstoreId(before[row][headers.indexOf('url')]);
+              for(let c=0;c<headers.length;c++){
+                const key=headers[c],old=before[row][c]??'';
+                if(!owned.has(key)||(['developer','in_app_purchases'].includes(key)&&String(old).trim()))assert.equal(after[row]?.[c]??'',old);
+              }
+              if(id&&headers.includes('sync_status'))assert.equal(after[row][headers.indexOf('sync_status')],'OK');
+              if(id&&headers.includes('name'))assert(String(after[row][headers.indexOf('name')]||'').trim());
+            }
+            await fs.unlink(filename);
+            console.log('Verified: all selected App Store rows updated, schemas and manual cells preserved, no rows added or duplicated.');
+          }catch{console.error('App Store verification failed; no private data has been printed.');process.exitCode=1;}
+          JS

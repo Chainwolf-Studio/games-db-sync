@@ -42,6 +42,7 @@ jobs:
         run: node --test test-mobile-discovery.mjs test-playstore-discovery.mjs test-playstore-ratings.mjs
 
       - name: Discover developer catalogs
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.developer_url != '' }}
         id: discovery
         continue-on-error: true
         env:

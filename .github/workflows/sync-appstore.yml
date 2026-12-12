@@ -31,8 +31,9 @@ jobs:
         with: { node-version: '20' }
       - run: npm install
       - name: Test discovery
-        run: node --test test-mobile-discovery.mjs
+        run: node --test test-mobile-discovery.mjs test-appstore-sync.mjs
       - name: Discover developer catalogs
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.developer_url != '' }}
         id: discovery
         continue-on-error: true
         env:

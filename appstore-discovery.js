@@ -18,11 +18,19 @@ export function appstoreDeveloper(raw) {
   return { id, url: `https://apps.apple.com/de/developer/id${id}` };
 }
 
-export async function lookupApple(id, { developer = false, fetcher = fetch } = {}) {
+export async function lookupApple(id, { developer = false, fetcher = fetch, timeoutMs = 30000 } = {}) {
+  const multiple = Array.isArray(id);
   const url = new URL('https://itunes.apple.com/lookup');
-  url.search = new URLSearchParams({ id, country: 'DE', lang: 'en_us', ...(developer ? { entity: 'software', limit: '200' } : {}) });
-  const response = await fetcher(url, { signal: AbortSignal.timeout(30000) });
-  if (!response.ok) throw new Error('apple_lookup_failed');
+  url.search = new URLSearchParams({ id: multiple ? id.join(',') : id, country: 'DE', lang: 'en_us', ...(developer ? { entity: 'software', limit: '200' } : multiple ? {limit:'200'} : {}) });
+  const response = await fetcher(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!response.ok) {
+    const error = new Error('apple_lookup_failed');
+    error.status = response.status;
+    const header = response.headers?.get('retry-after');
+    const seconds = Number(header);
+    error.retryAfterMs = header && Number.isFinite(seconds) ? Math.max(0, seconds * 1000) : header ? Math.max(0, Date.parse(header) - Date.now()) : 0;
+    throw error;
+  }
   const data = await response.json();
   if (!Array.isArray(data.results)) throw new Error('apple_invalid_response');
   return data.results;
