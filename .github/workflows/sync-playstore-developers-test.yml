@@ -1,0 +1,36 @@
+name: Test Play Store developer discovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      setup_only:
+        description: 'Doar pregateste filele de test'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-playstore-developers-test.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: games-db-sheets-sync
+  queue: max
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm install
+      - run: node --test test-playstore-discovery.mjs
+      - name: Discover games into test sheets
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          SETUP_ONLY: ${{ github.event_name == 'push' && '1' || inputs.setup_only && '1' || '0' }}
+        run: node sync-playstore-developers.js
