@@ -67,9 +67,22 @@ test('collection filters non-games, deduplicates, reports fetch failures and fet
       return { appId, title: 'Title', genreId: appId.endsWith('tool') ? 'TOOLS' : 'GAME_ACTION', free: true };
     },
   };
-  const result = await collectDeveloper({ id: 'Example', api, wait: async () => {}, onGame: async data => writes.push(data) });
+  const result = await collectDeveloper({ id: 'Example', api, gamesOnly: true, wait: async () => {}, onGame: async data => writes.push(data) });
   assert.deepEqual(result, { games: 1, failed: 1, capped: false });
   assert.equal(writes.length, 1);
   assert.equal(writes[0].package_id, 'com.example.game');
   await assert.rejects(collectDeveloper({ id: 'Example', api, wait: async () => {}, onGame: async () => { throw new Error('write_failed'); } }), /write_failed/);
+});
+
+test('developer catalog includes all 19 titles even when four are outside game categories', async () => {
+  const categories = [...Array(15).fill('GAME_CASUAL'), 'FOOD_AND_DRINK', 'ENTERTAINMENT', 'LIFESTYLE', 'LIFESTYLE'];
+  const api = {
+    developer: async () => categories.map((_, i) => ({ appId: `com.example.title${i}` })),
+    app: async ({ appId }) => ({ appId, title: appId, genreId: categories[Number(appId.match(/\d+$/)[0])], free: true }),
+  };
+  const writes = [];
+  const result = await collectDeveloper({ id: 'Studio', api, wait: async () => {}, onGame: async data => writes.push(data) });
+  assert.equal(result.games, 19);
+  assert.equal(result.failed, 0);
+  assert.equal(writes.length, 19);
 });

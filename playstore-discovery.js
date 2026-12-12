@@ -75,7 +75,7 @@ export function gameData(app) {
 }
 
 // Fetch sequentially and let the caller commit every game immediately.
-export async function collectDeveloper({ id, api, onGame, wait, num = 1000 }) {
+export async function collectDeveloper({ id, api, onGame, wait, num = 1000, gamesOnly = false }) {
   const apps = await api.developer({ devId: id, country: 'de', lang: 'en', num });
   if (!Array.isArray(apps)) throw new Error('invalid_listing');
   let games = 0, failed = 0;
@@ -89,7 +89,9 @@ export async function collectDeveloper({ id, api, onGame, wait, num = 1000 }) {
     try { app = await api.app({ appId: pkg, country: 'de', lang: 'en' }); }
     catch { failed++; continue; }
     if (!app || app.appId !== pkg || !app.title) { failed++; continue; }
-    if (!isGame(app)) continue;
+    // Selected studios can publish games under Lifestyle/Entertainment/Food & Drink.
+    // Import their complete catalog unless a caller explicitly requests strict categories.
+    if (gamesOnly && !isGame(app)) continue;
     games++;
     // Sheet failures propagate: do not claim a successful sync after a failed write.
     await onGame(gameData(app));
