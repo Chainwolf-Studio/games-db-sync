@@ -1,6 +1,6 @@
 import gplay from 'google-play-scraper';
 import { google } from 'googleapis';
-import { SOURCE_SHEET, TEST_SHEET, SOURCE_HEADERS, GAME_HEADERS, parseDeveloperUrl, packageId, enabled, collectDeveloper } from './playstore-discovery.js';
+import { SOURCE_SHEET, TEST_SHEET, SOURCE_HEADERS, GAME_HEADERS, parseDeveloperUrl, gameIndex, gameWriter, enabled, collectDeveloper } from './playstore-discovery.js';
 
 const spreadsheetId = '1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
 const letter = index => { let s = ''; for (let i = index + 1; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + (i - 1) % 26) + s; return s; };
@@ -41,14 +41,27 @@ async function main() {
   const gameHeaders = await ensureHeaders(TEST_SHEET, [...new Set([...base.filter(Boolean), ...GAME_HEADERS])]);
   console.log('Filele de test sunt pregatite.');
   if (process.env.SETUP_ONLY === '1') return;
-  const sourceRows = await read(SOURCE_SHEET);
-  const gameRows = await read(TEST_SHEET);
-  const existing = new Map();
-  for (let i = 1; i < gameRows.length; i++) {
-    const pkg = packageId(gameRows[i][gameHeaders.indexOf('package_id')]);
-    if (pkg && !existing.has(pkg)) existing.set(pkg, i + 1);
+  let sourceRows = await read(SOURCE_SHEET);
+  const seed = process.env.DEVELOPER_URL ? parseDeveloperUrl(process.env.DEVELOPER_URL) : null;
+  if (seed && !sourceRows.slice(1).some(row => {
+    try { return parseDeveloperUrl(row[sourceHeaders.indexOf('developer_url')]).id === seed.id; } catch { return false; }
+  })) {
+    await write(SOURCE_SHEET, Math.max(2, sourceRows.length + 1), { developer_url: seed.url, enabled: true }, sourceHeaders);
+    sourceRows = await read(SOURCE_SHEET);
   }
-  let nextRow = Math.max(2, gameRows.length + 1), checked = 0, errors = 0;
+  // Read only identifiers from production; all writes remain in the test sheets.
+  const identifierRanges = ['package_id', 'url'].filter(key => base.includes(key))
+    .map(key => `'PlayStore'!${letter(base.indexOf(key))}2:${letter(base.indexOf(key))}`);
+  const mainIdentifiers = identifierRanges.length ? await sheets.spreadsheets.values.batchGet({ spreadsheetId, ranges: identifierRanges }) : null;
+  const mainIndex = new Map();
+  for (const column of mainIdentifiers?.data.valueRanges || []) {
+    const index = gameIndex(['package_id'], [['package_id'], ...(column.values || [])]);
+    for (const [pkg, row] of index) mainIndex.set(pkg, row);
+  }
+  const gameRows = await read(TEST_SHEET);
+  const upsert = gameWriter({ headers: gameHeaders, rows: gameRows, mainIndex, timestamp: now,
+    write: (row, values) => write(TEST_SHEET, row, values, gameHeaders) });
+  let checked = 0, errors = 0;
   const processedDevelopers = new Set();
   for (let i = 1; i < sourceRows.length; i++) {
     const source = sourceRows[i];
@@ -59,17 +72,15 @@ async function main() {
       await write(SOURCE_SHEET, i + 1, { sync_status: 'Eroare — link de developer invalid' }, sourceHeaders);
       errors++; continue;
     }
+    if (seed && developer.id !== seed.id) continue;
     if (processedDevelopers.has(developer.id)) continue;
     processedDevelopers.add(developer.id);
     let added = 0;
     try {
       const result = await collectDeveloper({ id: developer.id, api: gplay, wait: sleep, onGame: async data => {
-        const row = existing.get(data.package_id);
-        const values = { ...data, last_synced: now() };
-        if (!row) Object.assign(values, { source_developer_url: developer.url, discovered_at: now() });
-        await write(TEST_SHEET, row || nextRow, values, gameHeaders);
-        if (!row) { existing.set(data.package_id, nextRow++); added++; }
+        if (await upsert(data, developer.url)) added++;
       } });
+      if (process.env.ASSERT_NO_ADDITIONS === '1' && added !== 0) throw new Error('unexpected_new_rows_on_replay');
       const status = result.failed || result.capped ? 'Partial — unele pagini au esuat sau limita listei a fost atinsa' : result.games ? 'OK' : 'Verificare — nu s-au gasit jocuri in regiunea DE';
       await write(SOURCE_SHEET, i + 1, { last_checked: now(), sync_status: status, games_found: result.games, games_added: added }, sourceHeaders);
       if (result.failed || result.capped) errors++;
@@ -84,6 +95,7 @@ async function main() {
     await sleep();
   }
   console.log(checked ? 'Test incheiat; verifica rezultatele in Google Sheets.' : 'Adauga un link in developer_url si ruleaza din nou testul.');
+  if (process.env.ASSERT_NO_ADDITIONS === '1' && !errors && checked) console.log('Reexecutare verificata: niciun rand duplicat adaugat.');
   if (errors) process.exitCode = 1;
 }
 

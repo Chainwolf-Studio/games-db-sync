@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseDeveloperUrl, packageId, gameData, collectDeveloper, enabled } from './playstore-discovery.js';
+import { parseDeveloperUrl, packageId, gameData, collectDeveloper, enabled, gameIndex, gameWriter } from './playstore-discovery.js';
 
 test('developer URLs support numeric IDs and encoded publisher names', () => {
   assert.equal(parseDeveloperUrl('https://play.google.com/store/apps/dev?id=123456&hl=en').id, '123456');
@@ -14,6 +14,34 @@ test('same package ID is recognized from a canonical app URL', () => {
   assert.equal(packageId('com.example.game'), 'com.example.game');
   assert.equal(packageId('https://play.google.com/store/apps/details?id=com.example.game&hl=de'), 'com.example.game');
   assert.equal(packageId('https://example.com/?id=com.example.game'), null);
+});
+
+test('individual links and developer discoveries update one row and preserve manual cells across reruns', async () => {
+  const headers = ['package_id', 'url', 'name', 'developer', 'publisher', 'discovered_at', 'in_main_playstore'];
+  const rows = [headers,
+    ['https://play.google.com/store/apps/details?id=com.example.one&hl=ro', '', 'Old name', 'Manual developer'],
+    ['', 'https://play.google.com/store/apps/details?id=com.example.two', 'Old name 2', 'Manual developer 2'],
+  ];
+  assert.equal(gameIndex(headers, rows).get('com.example.one'), 2);
+  assert.equal(gameIndex(headers, rows).get('com.example.two'), 3);
+  const write = async (row, values) => {
+    rows[row - 1] ||= [];
+    for (const [key, value] of Object.entries(values)) if (headers.includes(key)) rows[row - 1][headers.indexOf(key)] = value;
+  };
+  const options = { headers, rows, write, timestamp: () => 'now', mainIndex: new Map([['com.example.one', 20]]) };
+  const upsert = gameWriter(options);
+  assert.equal(await upsert({ package_id: 'com.example.one', name: 'Updated', developer: 'Must not overwrite', publisher: 'Publisher' }, 'source'), false);
+  assert.equal(await upsert({ package_id: 'com.example.two', name: 'Updated 2' }, 'source'), false);
+  assert.equal(await upsert({ package_id: 'com.example.three', name: 'New' }, 'source'), true);
+  assert.equal(await upsert({ package_id: 'com.example.three', name: 'New again' }, 'source'), false);
+  assert.equal(rows.length, 4);
+  assert.equal(rows[1][3], 'Manual developer');
+  assert.equal(rows[2][3], 'Manual developer 2');
+  assert.equal(rows[1][6], true);
+  const rerun = gameWriter(options);
+  assert.equal(await rerun({ package_id: 'com.example.three', name: 'Rerun' }, 'source'), false);
+  assert.equal(rows.length, 4);
+  assert.equal(rows[3][5], 'now');
 });
 
 test('mapping preserves manual developer, EUR pricing, and capsule image', () => {

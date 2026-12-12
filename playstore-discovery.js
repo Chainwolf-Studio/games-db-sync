@@ -1,7 +1,7 @@
 export const SOURCE_SHEET = 'PlayStore Developers';
 export const TEST_SHEET = 'PlayStore Test';
 export const SOURCE_HEADERS = ['developer_url', 'enabled', 'last_checked', 'sync_status', 'games_found', 'games_added'];
-export const EXTRA_HEADERS = ['source_developer_url', 'discovered_at'];
+export const EXTRA_HEADERS = ['source_developer_url', 'discovered_at', 'in_main_playstore'];
 export const GAME_HEADERS = ['package_id', 'name', 'publisher', 'developer', 'price', 'is_free', 'rating', 'rating_count', 'installs', 'min_installs', 'category', 'release_date', 'icon', 'capsule_image', 'in_app_purchases', 'contains_ads', 'version', 'url', 'sync_status', 'last_synced', ...EXTRA_HEADERS];
 
 export function parseDeveloperUrl(raw) {
@@ -21,6 +21,33 @@ export function packageId(raw) {
     if (u.protocol !== 'https:' || u.hostname !== 'play.google.com' || u.pathname !== '/store/apps/details') return null;
     return packageId(u.searchParams.get('id'));
   } catch { return null; }
+}
+
+export function gameIndex(headers, rows) {
+  const index = new Map();
+  const pkgColumn = headers.indexOf('package_id'), urlColumn = headers.indexOf('url');
+  for (let i = 1; i < rows.length; i++) {
+    const pkg = packageId(rows[i][pkgColumn]) || packageId(rows[i][urlColumn]);
+    if (pkg && !index.has(pkg)) index.set(pkg, i + 1);
+  }
+  return index;
+}
+
+export function gameWriter({ headers, rows, write, timestamp, mainIndex = new Map() }) {
+  const index = gameIndex(headers, rows);
+  let nextRow = Math.max(2, rows.length + 1);
+  return async (data, developerUrl) => {
+    const pkg = packageId(data.package_id);
+    if (!pkg) throw new Error('invalid_package_id');
+    const existingRow = index.get(pkg);
+    // Explicitly exclude the manually managed developer field from both sources.
+    const { developer, ...scraped } = data;
+    const values = { ...scraped, package_id: pkg, last_synced: timestamp(), in_main_playstore: mainIndex.has(pkg) };
+    if (!existingRow) Object.assign(values, { source_developer_url: developerUrl, discovered_at: timestamp() });
+    await write(existingRow || nextRow, values);
+    if (!existingRow) index.set(pkg, nextRow++);
+    return !existingRow;
+  };
 }
 
 export function enabled(value) {

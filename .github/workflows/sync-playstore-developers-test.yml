@@ -3,6 +3,10 @@ name: Test Play Store developer discovery
 on:
   workflow_dispatch:
     inputs:
+      developer_url:
+        description: 'Optional: link developer pentru un test punctual'
+        type: string
+        default: ''
       setup_only:
         description: 'Doar pregateste filele de test'
         type: boolean
@@ -32,5 +36,13 @@ jobs:
       - name: Discover games into test sheets
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
-          SETUP_ONLY: ${{ github.event_name == 'push' && '1' || inputs.setup_only && '1' || '0' }}
+          SETUP_ONLY: ${{ inputs.setup_only && '1' || '0' }}
+          DEVELOPER_URL: ${{ github.event_name == 'push' && 'https://play.google.com/store/apps/dev?id=8798317113552410924' || inputs.developer_url }}
+        run: node sync-playstore-developers.js
+      - name: Verify repeated discovery does not add duplicates
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          DEVELOPER_URL: https://play.google.com/store/apps/dev?id=8798317113552410924
+          ASSERT_NO_ADDITIONS: '1'
         run: node sync-playstore-developers.js
