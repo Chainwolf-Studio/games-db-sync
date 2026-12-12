@@ -1,0 +1,38 @@
+name: Diagnose public Play Store developer catalog
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/diagnose-playstore-catalog.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - run: npm install
+      - name: Compare public catalog and game classification
+        run: |
+          node --input-type=module <<'JS'
+          import gplay from 'google-play-scraper';
+          import {isGame} from './playstore-discovery.js';
+          const all=new Map();
+          for(const country of ['de','ro','us']){
+            try{
+              const apps=await gplay.developer({devId:'WowsomeSphere',country,lang:'en',num:1000});
+              console.log('PUBLIC_LIST '+JSON.stringify({country,count:apps.length,ids:apps.map(a=>a.appId)}));
+              for(const app of apps)if(!all.has(app.appId))all.set(app.appId,country);
+            }catch(e){console.log('PUBLIC_LIST_ERROR '+JSON.stringify({country,type:e.name,status:e.statusCode||e.response?.statusCode||null}))}
+            await new Promise(r=>setTimeout(r,1500));
+          }
+          for(const [appId,country] of all){
+            try{
+              const app=await gplay.app({appId,country,lang:'en'});
+              console.log('PUBLIC_APP '+JSON.stringify({appId,country,title:app.title,genre:app.genre,genreId:app.genreId,categories:app.categories,isGame:isGame(app),developerId:app.developerId}));
+            }catch(e){console.log('PUBLIC_APP_ERROR '+JSON.stringify({appId,country,type:e.name,status:e.statusCode||e.response?.statusCode||null}))}
+            await new Promise(r=>setTimeout(r,1000));
+          }
+          JS
