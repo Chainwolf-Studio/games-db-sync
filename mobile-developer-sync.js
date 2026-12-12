@@ -1,4 +1,5 @@
 import { google } from 'googleapis';
+import { trackingValues } from './mobile-tracking.js';
 
 const spreadsheetId = '1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
 const sourceHeaders = ['developer_url', 'enabled', 'last_checked', 'sync_status', 'games_found', 'games_added'];
@@ -17,12 +18,13 @@ export function itemIndex(headers, rows, idColumn, parseId) {
 
 // ID reservation is committed before the next candidate is processed. Replaying a
 // developer, or discovering the same app through another link, cannot append it again.
-export function reserveItems({ index, nextRow, save, parseId }) {
+export function reserveItems({ index, nextRow, save, parseId, onExisting = async () => {} }) {
   return async ids => {
     let added = 0;
     for (const raw of ids) {
       const id = parseId(raw);
-      if (!id || index.has(id)) continue;
+      if (!id) continue;
+      if (index.has(id)) { await onExisting(index.get(id), id); continue; }
       await save(nextRow, id);
       index.set(id, nextRow++);
       added++;
@@ -41,10 +43,16 @@ export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId
     await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: [{ addSheet: { properties: { title: sourceSheet } } }] } });
   }
   const read = async title => (await sheets.spreadsheets.values.get({ spreadsheetId, range: quote(title) })).data.values || [];
+  let lastWrite = 0;
   const write = async (title, row, values, headers) => {
     const data = Object.entries(values).filter(([key, value]) => headers.includes(key) && value !== undefined)
       .map(([key, value]) => ({ range: `${quote(title)}!${column(headers.indexOf(key))}${row}`, values: [[value]] }));
-    if (data.length) await sheets.spreadsheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: 'RAW', data } });
+    if (data.length) {
+      const delay = Math.max(0, 1100 - (Date.now() - lastWrite));
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      lastWrite = Date.now();
+      await sheets.spreadsheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: 'RAW', data } });
+    }
   };
   let sources = await read(sourceSheet);
   let headers = (sources[0] || []).map(x => String(x).trim());
@@ -68,14 +76,24 @@ export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId
   if (!mainHeaders.includes(idColumn)) throw new Error('main_id_column_missing');
   const index = itemIndex(mainHeaders, rows, idColumn, parseId);
   let rowCount = target.gridProperties.rowCount;
-  const reserve = reserveItems({ index, parseId, nextRow: Math.max(2, rows.length + 1), save: async (row, id) => {
+  let activeDeveloperUrl = '';
+  const tracked = row => trackingValues({headers:mainHeaders, row:rows[row-1], sourceUrl:activeDeveloperUrl, timestamp,
+    flag:sheetName==='PlayStore' ? 'in_main_playstore' : ''});
+  const saveMain = async (row, values) => {
+    await write(sheetName, row, values, mainHeaders);
+    rows[row-1] ||= [];
+    for (const [key,value] of Object.entries(values)) if (mainHeaders.includes(key)) rows[row-1][mainHeaders.indexOf(key)] = value;
+  };
+  const reserve = reserveItems({ index, parseId, nextRow: Math.max(2, rows.length + 1),
+    onExisting: row => saveMain(row, tracked(row)), save: async (row, id) => {
     if (row > rowCount) {
       const length = Math.max(100, row - rowCount);
       await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: [{ appendDimension: { sheetId: target.sheetId, dimension: 'ROWS', length } }] } });
       rowCount += length;
     }
-    // Only existing ID/URL columns are written. No metadata or manual cells are touched.
-    await write(sheetName, row, { [idColumn]: id, url: appUrl(id) }, mainHeaders);
+    // Populate tracking fields only when these columns already exist. Preserve
+    // the original first-tracked timestamp and all manually maintained fields.
+    await saveMain(row, { [idColumn]: id, url: appUrl(id), ...tracked(row) });
   } });
   let errors = 0;
   const visited = new Set();
@@ -89,11 +107,12 @@ export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId
     if ((seed && seed.id !== developer.id) || visited.has(developer.id)) continue;
     visited.add(developer.id);
     try {
-      const { ids, capped = false } = await discover(developer.id);
+      const { ids, capped = false, name } = await discover(developer.id);
       const unique = [...new Set(ids.map(parseId).filter(Boolean))];
+      activeDeveloperUrl = developer.url;
       const added = await reserve(unique);
       if (process.env.ASSERT_NO_ADDITIONS === '1' && added !== 0) throw new Error('unexpected_new_items_on_replay');
-      await write(sourceSheet, i + 1, { last_checked: timestamp(), games_found: unique.length, games_added: added,
+      await write(sourceSheet, i + 1, { name, last_checked: timestamp(), games_found: unique.length, games_added: added,
         sync_status: capped ? 'Partial — limita catalogului a fost atinsa' : unique.length ? 'OK' : 'Verificare — catalog gol in regiunea DE' }, headers);
       if (capped) errors++;
       console.log('Catalog verificat; intrarile noi sunt disponibile in fila principala.');

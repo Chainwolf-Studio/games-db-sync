@@ -10,6 +10,10 @@ syncDevelopers({
   discover: async id => {
     const apps = await gplay.developer({ devId: id, country: 'de', lang: 'en', num: 1000 });
     if (!Array.isArray(apps)) throw new Error('invalid_listing');
-    return { ids: apps.map(a => a.appId), capped: apps.length >= 1000 };
+    let name = apps.find(a => typeof a.developer === 'string' && a.developer.trim())?.developer;
+    if (!name && apps[0]?.appId) {
+      try { name = (await gplay.app({appId:apps[0].appId,country:'de',lang:'en'})).developer; } catch {}
+    }
+    return { ids: apps.map(a => a.appId), capped: apps.length >= 1000, name };
   },
 }).catch(() => { console.error('Descoperirea Play Store a esuat. Verifica filele si accesul botului.'); process.exitCode = 1; });

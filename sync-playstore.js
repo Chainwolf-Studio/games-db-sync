@@ -1,151 +1,87 @@
-/**
- * Sincronizare Play Store -> Google Sheets, rulata pe GitHub Actions.
- *
- * Citeste package-urile din coloana "package_id" a filei PlayStore,
- * extrage datele cu google-play-scraper, si le scrie inapoi in sheet.
- *
- * Autentificare: service account (secret GOOGLE_CREDENTIALS in GitHub).
- */
-
 import gplay from 'google-play-scraper';
-import { google } from 'googleapis';
-import { packageId } from './playstore-discovery.js';
+import {google} from 'googleapis';
+import {packageId,parseDeveloperUrl} from './playstore-discovery.js';
+import {fetchRatedApp,appRatings,completeRatings} from './playstore-ratings.js';
+import {trackingValues} from './mobile-tracking.js';
 
-// ---- Config ----
-const SPREADSHEET_ID = '1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
-const SHEET_NAME = 'PlayStore';
-const COUNTRY = 'de'; // Piata Google Play cu preturi in EUR
-const LANG = 'en';
-const SLEEP_MS = 1500;        // pauza intre jocuri (bland cu Google)
-const LIMIT = parseInt(process.env.LIMIT || '0', 10);
-const NEW_ONLY = process.env.NEW_ONLY === '1';  // 1 = proceseaza doar randuri fara 'name' // 0 = toate; altfel doar primele N (pentru test)
+const spreadsheetId='1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
+const sheetName='PlayStore';
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const column=index=>{let s='';for(let n=index+1;n>0;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s;};
 
-// ---- Auth Google Sheets ----
-function getAuth() {
-  const creds = JSON.parse(process.env.GOOGLE_CREDENTIALS);
-  return new google.auth.GoogleAuth({
-    credentials: creds,
-    scopes: ['https://www.googleapis.com/auth/spreadsheets'],
-  });
+function developerUrl(app){
+  if(!app.developerId)return '';
+  try{return parseDeveloperUrl('https://play.google.com/store/apps/developer?id='+String(app.developerId)).url;}catch{return '';}
 }
 
-const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-
-// Extrage package id din URL sau accepta direct package id
-
-async function fetchGame(pkg) {
-  try {
-    const g = await gplay.app({ appId: pkg, lang: LANG, country: COUNTRY });
-    return {
-      package_id: pkg,
-      name: g.title || '',
-      publisher: g.developer || '',
-      price: g.free ? 'Free' : (g.currency === 'EUR' && Number.isFinite(g.price)
-        ? `${g.price.toFixed(2).replace('.', ',')} €` : undefined),
-      is_free: !!g.free,
-      rating: (typeof g.score === 'number') ? Math.round(g.score * 10) / 10 : '',
-      rating_count: (typeof g.ratings === 'number') ? g.ratings : '',
-      installs: g.installs || '',
-      min_installs: (typeof g.minInstalls === 'number') ? g.minInstalls : '',
-      category: g.genre || '',
-      release_date: g.released || '',
-      icon: g.icon || '',
-      capsule_image: g.headerImage || g.icon || '',
-      in_app_purchases: g.offersIAP ? 'TRUE' : 'FALSE',
-      contains_ads: g.adSupported ? 'TRUE' : 'FALSE',
-      version: g.version || '',
-      url: g.url || `https://play.google.com/store/apps/details?id=${pkg}`,
-    };
-  } catch (e) {
-    return null; // joc negasit / eroare
-  }
+async function fetchGame(pkg){
+  const {app:g,metrics,country}=await fetchRatedApp(pkg,{api:gplay});
+  if(!g)return null;
+  return {
+    sourceUrl:developerUrl(g),
+    values:{
+      package_id:pkg,name:g.title,publisher:g.developer||'',
+      price:g.free?'Free':g.currency==='EUR'&&Number.isFinite(g.price)?`${g.price.toFixed(2).replace('.',',')} €`:undefined,
+      is_free:!!g.free,
+      rating:metrics.rating,rating_score:metrics.rating,rating_count:metrics.rating_count,
+      installs:g.installs||'',min_installs:Number.isFinite(g.minInstalls)?g.minInstalls:'',
+      category:g.genre||'',release_date:g.released||'',icon:g.icon||'',capsule_image:g.headerImage||g.icon||'',
+      in_app_purchases:g.offersIAP?'TRUE':'FALSE',contains_ads:g.adSupported?'TRUE':'FALSE',version:g.version||'',
+      url:g.url||`https://play.google.com/store/apps/details?id=${pkg}`,
+      sync_status:completeRatings(metrics)?country==='de'?'OK':`OK — rating ${country.toUpperCase()}`:'Partial — rating indisponibil dupa reincercari; valorile anterioare pastrate',
+    },
+  };
 }
 
-async function main() {
-  const auth = getAuth();
-  const sheets = google.sheets({ version: 'v4', auth });
-
-  // 1) Citeste tot tab-ul PlayStore
-  const read = await sheets.spreadsheets.values.get({
-    spreadsheetId: SPREADSHEET_ID,
-    range: `${SHEET_NAME}`,
-  });
-  const rows = read.data.values || [];
-  if (rows.length < 2) { console.log('Fila goala sau fara date.'); return; }
-
-  const header = rows[0].map(h => String(h).trim());
-  const col = {};
-  header.forEach((h, i) => { if (h) col[h] = i; });
-
-  if (col['package_id'] === undefined) { console.error('Nu gasesc coloana package_id'); process.exit(1); }
-
-  // Pregatim actualizarile (batch, ca sa scriem eficient)
-  const updates = [];
-  let processed = 0, failed = 0;
-
-  const now = new Date().toLocaleString('ro-RO', { timeZone: 'Europe/Bucharest' });
-
-  for (let r = 1; r < rows.length; r++) {
-    if (LIMIT > 0 && processed >= LIMIT) break;
-
-    const raw = rows[r][col['package_id']] || '';
-    const pkg = packageId(raw) || packageId(rows[r][col['url']]);
-    if (!pkg) continue;
-
-    if (NEW_ONLY && col['name'] !== undefined && String(rows[r][col['name']]||'').trim() !== '') continue;
-    console.log('Actualizare intrare Play Store...');
-    const data = await fetchGame(pkg);
-
-    if (data) {
-      // Pentru fiecare camp recunoscut care are coloana, pregatim update-ul
-      Object.keys(data).forEach(key => {
-        if (col[key] === undefined || data[key] === undefined) return;
-        const colLetter = columnLetter(col[key]);
-        updates.push({
-          range: `${SHEET_NAME}!${colLetter}${r + 1}`,
-          values: [[data[key]]],
-        });
-      });
-      if (col['sync_status'] !== undefined) {
-        updates.push({ range: `${SHEET_NAME}!${columnLetter(col['sync_status'])}${r + 1}`, values: [['OK']] });
-      }
-      if (col['last_synced'] !== undefined) {
-        updates.push({ range: `${SHEET_NAME}!${columnLetter(col['last_synced'])}${r + 1}`, values: [[now]] });
-      }
-      processed++;
-      console.log('    OK');
-    } else {
-      failed++;
-      if (col['sync_status'] !== undefined) {
-        updates.push({ range: `${SHEET_NAME}!${columnLetter(col['sync_status'])}${r + 1}`, values: [['Not found']] });
-      }
-      console.log(`    esuat`);
+async function main(){
+  const limit=Number(process.env.LIMIT||0);
+  if(!Number.isInteger(limit)||limit<0)throw new Error('invalid_limit');
+  const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets']});
+  const sheets=google.sheets({version:'v4',auth});
+  const rows=(await sheets.spreadsheets.values.get({spreadsheetId,range:sheetName})).data.values||[];
+  const headers=(rows[0]||[]).map(h=>String(h).trim());
+  const col=Object.fromEntries(headers.map((h,i)=>[h,i]));
+  if(col.package_id===undefined)throw new Error('missing_package_id');
+  const updates=[];
+  const add=(row,values)=>{
+    for(const [key,value]of Object.entries(values))if(col[key]!==undefined&&value!==undefined&&value!==null)updates.push({range:`${sheetName}!${column(col[key])}${row}`,values:[[value]]});
+  };
+  const flush=async()=>{
+    if(!updates.length)return;
+    await sheets.spreadsheets.values.batchUpdate({spreadsheetId,requestBody:{valueInputOption:'RAW',data:updates}});
+    updates.length=0;
+  };
+  const now=new Date().toLocaleString('ro-RO',{timeZone:'Europe/Bucharest'});
+  let attempted=0,failed=0;
+  for(let r=1;r<rows.length;r++){
+    if(limit&&attempted>=limit)break;
+    const pkg=packageId(rows[r][col.package_id])||packageId(rows[r][col.url]);
+    if(!pkg)continue;
+    const track=sourceUrl=>trackingValues({headers,row:rows[r],sourceUrl,timestamp:()=>now,flag:'in_main_playstore'});
+    const saved=appRatings({score:rows[r][col.rating]||rows[r][col.rating_score],ratings:rows[r][col.rating_count]});
+    if((process.env.NEW_ONLY==='1'&&String(rows[r][col.name]||'').trim())||(process.env.MISSING_RATINGS_ONLY==='1'&&completeRatings(saved))){
+      add(r+1,track(''));
+      if(updates.length>=500)await flush();
+      continue;
     }
-
-    await sleep(SLEEP_MS);
+    attempted++;
+    let result;
+    try{result=await fetchGame(pkg);}catch{result=null;}
+    if(result){
+      add(r+1,{...result.values,...track(result.sourceUrl),last_synced:now});
+      console.log('Intrare Play Store actualizata.');
+    }else{
+      failed++;
+      add(r+1,{...track(''),sync_status:'Eroare — preluare indisponibila; valorile anterioare pastrate'});
+      console.log('Preluare indisponibila; valorile existente sunt pastrate.');
+    }
+    // Commit each completed item so a later network timeout cannot discard it.
+    await flush();
+    await sleep(1500);
   }
-
-  // 2) Scrie toate actualizarile dintr-o data (batch)
-  if (updates.length) {
-    await sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: SPREADSHEET_ID,
-      requestBody: { valueInputOption: 'USER_ENTERED', data: updates },
-    });
-  }
-
-  console.log(`\nGata. Procesate: ${processed}, esuate: ${failed}, celule actualizate: ${updates.length}`);
+  await flush();
+  console.log('Sincronizarea Play Store s-a incheiat; detaliile sunt in sync_status.');
+  if(failed)process.exitCode=1;
 }
 
-// Converteste index coloana (0-based) in litera A, B, ... Z, AA, AB...
-function columnLetter(idx) {
-  let s = '';
-  idx = idx + 1;
-  while (idx > 0) {
-    const m = (idx - 1) % 26;
-    s = String.fromCharCode(65 + m) + s;
-    idx = Math.floor((idx - 1) / 26);
-  }
-  return s;
-}
-
-main().catch(() => { console.error('Sincronizarea Play Store a esuat.'); process.exit(1); });
+main().catch(()=>{console.error('Sincronizarea Play Store a esuat.');process.exitCode=1;});

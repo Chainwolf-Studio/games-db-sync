@@ -39,7 +39,7 @@ jobs:
         run: npm install
 
       - name: Test discovery
-        run: node --test test-mobile-discovery.mjs test-playstore-discovery.mjs
+        run: node --test test-mobile-discovery.mjs test-playstore-discovery.mjs test-playstore-ratings.mjs
 
       - name: Discover developer catalogs
         id: discovery

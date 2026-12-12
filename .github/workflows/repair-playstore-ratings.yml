@@ -1,0 +1,61 @@
+name: Repair Play Store ratings and tracking
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/repair-playstore-ratings.yml']
+permissions:
+  contents: read
+concurrency:
+  group: games-db-sheets-sync
+  queue: max
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - run: npm install
+      - run: node --test test-mobile-discovery.mjs test-playstore-discovery.mjs test-playstore-ratings.mjs
+      - name: Test six public examples without spreadsheet credentials
+        run: |
+          node --input-type=module <<'JS'
+          import gplay from 'google-play-scraper';
+          import {fetchRatedApp} from './playstore-ratings.js';
+          const ids=["com.wowsomesphere.cookingsimplerecipesgame","air.com.wowsomesphere.mylittlebabydailyactivities","com.wowsomesphere.indiangirlhairsalon","air.com.wowsomesphere.waterparkcleaning","air.com.wowsomesphere.bakerylandserveanddecoration","air.com.wowsomesphere.dessertscookingforparty"];
+          for(const id of ids){
+            const result=await fetchRatedApp(id,{api:gplay});
+            console.log('PUBLIC_RATING '+JSON.stringify({id,primaryScore:result.app?.score,primaryCount:result.app?.ratings,minInstalls:result.app?.minInstalls,recovered:result.metrics,country:result.country}));
+            await new Promise(r=>setTimeout(r,1500));
+          }
+          JS
+      - name: Capture current schema and manual cells
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: node verify-playstore-repair.mjs capture
+      - name: Backfill Play Store tracking and developer names
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: node sync-playstore-developers.js
+      - name: Populate App Store developer names
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: node sync-appstore-developers.js
+      - name: Populate any new Apple catalog entries
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          NEW_ONLY: '1'
+          LIMIT: '0'
+        run: node sync-appstore.js
+      - name: Retry incomplete Play Store ratings
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          MISSING_RATINGS_ONLY: '1'
+          LIMIT: '0'
+        run: node sync-playstore.js
+      - name: Verify preserved values and populated tracking
+        if: ${{ !cancelled() }}
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: node verify-playstore-repair.mjs verify

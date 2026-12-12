@@ -31,8 +31,10 @@ export async function lookupApple(id, { developer = false, fetcher = fetch } = {
 export async function discoverApple(id, fetcher = fetch) {
   const results = await lookupApple(id, { developer: true, fetcher });
   const apps = results.filter(a => a.wrapperType === 'software' && String(a.artistId) === id && appstoreId(a.trackId));
+  const name = results.find(a => String(a.artistId) === id && a.artistName)?.artistName;
   return {
     ids: [...new Set(apps.map(a => appstoreId(a.trackId)))],
     capped: apps.length >= 200,
+    ...(name ? {name} : {}),
   };
 }
