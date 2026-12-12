@@ -80,6 +80,7 @@ async function main() {
       const result = await collectDeveloper({ id: developer.id, api: gplay, wait: sleep, onGame: async data => {
         if (await upsert(data, developer.url)) added++;
       } });
+      if (seed && result.games === 0) throw new Error('test_developer_has_no_games');
       if (process.env.ASSERT_NO_ADDITIONS === '1' && added !== 0) throw new Error('unexpected_new_rows_on_replay');
       const status = result.failed || result.capped ? 'Partial — unele pagini au esuat sau limita listei a fost atinsa' : result.games ? 'OK' : 'Verificare — nu s-au gasit jocuri in regiunea DE';
       await write(SOURCE_SHEET, i + 1, { last_checked: now(), sync_status: status, games_found: result.games, games_added: added }, sourceHeaders);
