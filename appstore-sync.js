@@ -63,7 +63,7 @@ export function rowValues(values,headers,row){
   }));
 }
 
-export async function syncAppStoreBatches({rows,limit=0,newOnly=false,targets=null,lookup=lookupAppBatch,save,wait=ms=>new Promise(r=>setTimeout(r,ms)),progress=()=>{},timestamp=()=>new Date().toLocaleString('ro-RO',{timeZone:'Europe/Bucharest'})}){
+export async function syncAppStoreBatches({rows,protectedRows=rows,limit=0,newOnly=false,targets=null,lookup=lookupAppBatch,save,wait=ms=>new Promise(r=>setTimeout(r,ms)),progress=()=>{},timestamp=()=>new Date().toLocaleString('ro-RO',{timeZone:'Europe/Bucharest'})}){
   const {headers,selected}=planAppStore(rows,{limit,newOnly,targets});
   const ids=[...selected.keys()],total=ids.length;
   let processed=0,unavailable=0,failedBatches=0;
@@ -79,7 +79,7 @@ export async function syncAppStoreBatches({rows,limit=0,newOnly=false,targets=nu
       if(!app)unavailable++;
       for(const r of selected.get(id)){
         const data=app?{...appleValues(app),sync_status:'OK',last_synced:now}:{sync_status:error?'Eroare temporara Apple; valorile existente pastrate':'Indisponibil in magazinul DE; valorile existente pastrate'};
-        updates.push({row:r+1,values:rowValues(data,headers,rows[r])});
+        updates.push({row:r+1,values:rowValues(data,headers,protectedRows[r]||rows[r])});
       }
     }
     // A Sheet failure propagates immediately. Finished earlier batches stay saved.

@@ -56,6 +56,15 @@ test('a later Sheet failure keeps earlier checkpoints and does not retry the who
   assert.equal(committed,50);
 });
 
+test('manual formulas are preserved even when their displayed value is empty',async()=>{
+  const rows=[headers,['100','','Existing','','Publisher','','','','']];
+  const protectedRows=[headers,['100','','Existing','=IF(TRUE,"","")','Publisher','','','','=IF(TRUE,"","")']];
+  let saved;
+  await syncAppStoreBatches({rows,protectedRows,lookup:async()=>new Map([['100',app('100')]]),save:async updates=>{saved=updates;},wait:async()=>{}});
+  assert.equal(saved[0].values.developer,undefined);
+  assert.equal(saved[0].values.in_app_purchases,undefined);
+});
+
 test('network retries are bounded and long server rate limits are respected by stopping',async()=>{
   let calls=0;
   const found=await lookupAppBatch(['100'],{fetcher:async()=>{if(++calls===1)throw new TypeError('network');return {ok:true,json:async()=>({results:[app('100')]})};},wait:async()=>{}});

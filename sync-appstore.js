@@ -8,9 +8,13 @@ const column=index=>{let s='';for(let n=index+1;n>0;n=Math.floor((n-1)/26))s=Str
 async function main(){
   const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets']});
   const sheets=google.sheets({version:'v4',auth});
-  const rows=(await sheets.spreadsheets.values.get({spreadsheetId,range:'AppStore',valueRenderOption:'UNFORMATTED_VALUE'})).data.values||[];
+  const [values,formulas]=await Promise.all([
+    sheets.spreadsheets.values.get({spreadsheetId,range:'AppStore',valueRenderOption:'UNFORMATTED_VALUE'}),
+    sheets.spreadsheets.values.get({spreadsheetId,range:'AppStore',valueRenderOption:'FORMULA'}),
+  ]);
+  const rows=values.data.values||[],protectedRows=formulas.data.values||[];
   const targets=process.env.TARGET_PACKAGES?new Set(JSON.parse(process.env.TARGET_PACKAGES).map(appstoreId).filter(Boolean)):null;
-  const result=await syncAppStoreBatches({rows,targets,limit:Number(process.env.LIMIT||0),newOnly:process.env.NEW_ONLY==='1',
+  const result=await syncAppStoreBatches({rows,protectedRows,targets,limit:Number(process.env.LIMIT||0),newOnly:process.env.NEW_ONLY==='1',
     save:async(updates,headers)=>{
       const data=updates.flatMap(({row,values})=>Object.entries(values).map(([key,value])=>({range:`AppStore!${column(headers.indexOf(key))}${row}`,values:[[value]]})));
       if(data.length)await sheets.spreadsheets.values.batchUpdate({spreadsheetId,requestBody:{valueInputOption:'RAW',data}});

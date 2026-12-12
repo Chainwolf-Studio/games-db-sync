@@ -18,20 +18,7 @@ jobs:
         with: {node-version: '20'}
       - run: npm install
       - run: node --test test-mobile-discovery.mjs test-appstore-sync.mjs
-      - name: Verify live public multi-ID lookup
-        run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          import {discoverApple} from './appstore-discovery.js';
-          import {lookupAppBatch} from './appstore-sync.js';
-          const catalog=await discoverApple('1481830022');
-          assert(catalog.ids.length>1&&catalog.ids.length<=50);
-          await new Promise(r=>setTimeout(r,3500));
-          const found=await lookupAppBatch(catalog.ids);
-          for(const id of catalog.ids)assert(found.has(id));
-          console.log('Public Apple multi-ID lookup verified.');
-          JS
-      - name: Capture main schema and existing manual cells
+      - name: Capture current schema, values and manual formulas
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
         run: |
@@ -42,8 +29,9 @@ jobs:
           try{
             const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets.readonly']});
             const sheets=google.sheets({version:'v4',auth});
-            const r=await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:'AppStore',valueRenderOption:'UNFORMATTED_VALUE'});
-            await fs.writeFile(path.join(process.env.RUNNER_TEMP,'apple-batch-baseline.json'),JSON.stringify(r.data.values||[]));
+            const read=async render=>(await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:'AppStore',valueRenderOption:render})).data.values||[];
+            const [values,formulas]=await Promise.all([read('UNFORMATTED_VALUE'),read('FORMULA')]);
+            await fs.writeFile(path.join(process.env.RUNNER_TEMP,'apple-batch-baseline.json'),JSON.stringify({values,formulas}));
             console.log('Baseline captured without publishing spreadsheet contents.');
           }catch{console.error('Baseline capture failed.');process.exitCode=1;}
           JS
@@ -53,7 +41,7 @@ jobs:
           LIMIT: '0'
           NEW_ONLY: '0'
         run: node sync-appstore.js
-      - name: Verify refreshed rows and manual preservation
+      - name: Verify saved batches, manual formulas and unavailable IDs
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
         run: |
@@ -62,26 +50,44 @@ jobs:
           import {google} from 'googleapis';
           import fs from 'node:fs/promises';
           import path from 'node:path';
-          import {appstoreId} from './appstore-discovery.js';
+          import {appstoreId,lookupApple} from './appstore-discovery.js';
+          let phase='schema';
           try{
             const filename=path.join(process.env.RUNNER_TEMP,'apple-batch-baseline.json');
-            const before=JSON.parse(await fs.readFile(filename,'utf8'));
+            const baseline=JSON.parse(await fs.readFile(filename,'utf8'));
+            const before=baseline.values,beforeFormulas=baseline.formulas;
             const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets.readonly']});
             const sheets=google.sheets({version:'v4',auth});
-            const r=await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:'AppStore',valueRenderOption:'UNFORMATTED_VALUE'});
-            const after=r.data.values||[],headers=before[0].map(h=>String(h).trim());
+            const read=async render=>(await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:'AppStore',valueRenderOption:render})).data.values||[];
+            const [after,afterFormulas]=await Promise.all([read('UNFORMATTED_VALUE'),read('FORMULA')]);
+            const headers=before[0].map(h=>String(h).trim());
             assert.deepEqual(after[0],before[0]);assert.equal(after.length,before.length);
             const owned=new Set(['appstore_id','url','name','publisher','release_date','icon','capsule_image','price','rating_count','rating_score','category','in_app_purchases','developer','sync_status','last_synced']);
+            let unavailable=0;
             for(let row=1;row<before.length;row++){
+              phase='manual cells and formulas';
               const id=appstoreId(before[row][headers.indexOf('appstore_id')])||appstoreId(before[row][headers.indexOf('url')]);
               for(let c=0;c<headers.length;c++){
-                const key=headers[c],old=before[row][c]??'';
-                if(!owned.has(key)||(['developer','in_app_purchases'].includes(key)&&String(old).trim()))assert.equal(after[row]?.[c]??'',old);
+                const key=headers[c],old=beforeFormulas[row]?.[c]??'';
+                if(!owned.has(key)||(['developer','in_app_purchases'].includes(key)&&String(old).trim()))assert.equal(afterFormulas[row]?.[c]??'',old);
               }
-              if(id&&headers.includes('sync_status'))assert.equal(after[row][headers.indexOf('sync_status')],'OK');
-              if(id&&headers.includes('name'))assert(String(after[row][headers.indexOf('name')]||'').trim());
+              if(!id)continue;
+              const status=String(after[row][headers.indexOf('sync_status')]||'');
+              if(status==='OK'){
+                phase='updated metadata';
+                if(headers.includes('name'))assert(String(after[row][headers.indexOf('name')]||'').trim());
+              }else{
+                phase='unavailable ID control lookup';
+                await new Promise(r=>setTimeout(r,3500));
+                const control=await lookupApple(id,{timeoutMs:15000});
+                assert(!control.some(a=>a.wrapperType==='software'&&appstoreId(a.trackId)===id));
+                phase='unavailable metadata retention';
+                for(let c=0;c<headers.length;c++)if(headers[c]!=='sync_status')assert.equal(afterFormulas[row]?.[c]??'',beforeFormulas[row]?.[c]??'');
+                unavailable++;
+              }
             }
             await fs.unlink(filename);
-            console.log('Verified: all selected App Store rows updated, schemas and manual cells preserved, no rows added or duplicated.');
-          }catch{console.error('App Store verification failed; no private data has been printed.');process.exitCode=1;}
+            console.log('Verified: batches saved, schemas and manual formulas preserved, no rows added or duplicated.');
+            console.log('Unavailable IDs confirmed by individual Apple lookup: '+unavailable+'. Previous values retained.');
+          }catch{console.error('App Store verification failed at '+phase+'; no private data has been printed.');process.exitCode=1;}
           JS
