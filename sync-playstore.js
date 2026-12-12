@@ -36,6 +36,7 @@ async function fetchGame(pkg){
 async function main(){
   const limit=Number(process.env.LIMIT||0);
   if(!Number.isInteger(limit)||limit<0)throw new Error('invalid_limit');
+  const targets=process.env.TARGET_PACKAGES?new Set(JSON.parse(process.env.TARGET_PACKAGES).map(packageId).filter(Boolean)):null;
   const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets']});
   const sheets=google.sheets({version:'v4',auth});
   const rows=(await sheets.spreadsheets.values.get({spreadsheetId,range:sheetName})).data.values||[];
@@ -59,7 +60,7 @@ async function main(){
     if(!pkg)continue;
     const track=sourceUrl=>trackingValues({headers,row:rows[r],sourceUrl,timestamp:()=>now,flag:'in_main_playstore'});
     const saved=appRatings({score:rows[r][col.rating]||rows[r][col.rating_score],ratings:rows[r][col.rating_count]});
-    if((process.env.NEW_ONLY==='1'&&String(rows[r][col.name]||'').trim())||(process.env.MISSING_RATINGS_ONLY==='1'&&completeRatings(saved))){
+    if((targets&&!targets.has(pkg))||(process.env.NEW_ONLY==='1'&&String(rows[r][col.name]||'').trim())||(process.env.MISSING_RATINGS_ONLY==='1'&&completeRatings(saved))){
       add(r+1,track(''));
       if(updates.length>=500)await flush();
       continue;

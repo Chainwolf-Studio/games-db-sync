@@ -36,7 +36,10 @@ export function structuredRatings(html) {
 }
 
 export async function fetchRatedApp(pkg, {api, fetcher = fetch, wait = ms => new Promise(r=>setTimeout(r,ms))}) {
-  const read = country => api.app({appId: pkg, country, lang:'en', requestOptions:{timeout:{request:30000}}});
+  const headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36','Accept-Language':'en-US,en;q=0.9'};
+  // This module owns retry scheduling. Disable got's nested retries and bound
+  // each request so a missing public rating cannot stall a large catalog.
+  const read = country => api.app({appId: pkg, country, lang:'en', requestOptions:{timeout:{request:10000},retry:{limit:0},headers}});
   let app;
   for (let attempt=0;attempt<2;attempt++) {
     if (attempt) await wait(2000);
@@ -46,15 +49,15 @@ export async function fetchRatedApp(pkg, {api, fetcher = fetch, wait = ms => new
   let metrics = appRatings(app);
   if (completeRatings(metrics)) return {app,metrics,country:'de'};
   // Retry the same storefront first. Missing metrics must not erase saved values.
-  await wait(2000);
+  await wait(1000);
   try {
     const retry = await read('de');
     const candidate = appRatings(retry);
     if (completeRatings(candidate)) return {app,metrics:candidate,country:'de'};
   } catch {}
-  await wait(2000);
+  await wait(1000);
   try {
-    const response = await fetcher(`https://play.google.com/store/apps/details?id=${encodeURIComponent(pkg)}&hl=en&gl=de`, {signal:AbortSignal.timeout(30000)});
+    const response = await fetcher(`https://play.google.com/store/apps/details?id=${encodeURIComponent(pkg)}&hl=en&gl=de`, {headers,signal:AbortSignal.timeout(5000)});
     if (response.ok) {
       const candidate = structuredRatings(await response.text());
       if (completeRatings(candidate)) return {app,metrics:candidate,country:'de'};
@@ -63,7 +66,7 @@ export async function fetchRatedApp(pkg, {api, fetcher = fetch, wait = ms => new
   // Keep the score and its count together from one storefront. The original DE
   // object is retained for price, currency and all other application metadata.
   for (const country of ['ro','us']) {
-    await wait(3000);
+    await wait(1500);
     try {
       const candidate = appRatings(await read(country));
       if (completeRatings(candidate)) return {app,metrics:candidate,country};

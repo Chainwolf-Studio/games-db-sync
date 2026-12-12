@@ -1,17 +1,33 @@
-name: Repair Play Store ratings and tracking
+name: Verify bounded Play Store rating recovery
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/repair-playstore-ratings.yml']
 permissions:
   contents: read
-concurrency:
-  group: games-db-sheets-sync
-  queue: max
 jobs:
-  repair:
+  stop_previous_repair:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Stop only the earlier repair run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          const r=await fetch('https://api.github.com/repos/Chainwolf-Studio/games-db-sync/actions/runs/49031470223/cancel',{method:'POST',headers:{Authorization:'Bearer '+process.env.GH_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}});
+          if(![202,409].includes(r.status))throw new Error('Could not stop the previous repair run');
+          console.log('Earlier repair stopped or already completed; saved rows remain intact.');
+          JS
+  repair:
+    needs: stop_previous_repair
+    concurrency:
+      group: games-db-sheets-sync
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,10 +39,10 @@ jobs:
           node --input-type=module <<'JS'
           import gplay from 'google-play-scraper';
           import {fetchRatedApp} from './playstore-ratings.js';
-          const ids=["com.wowsomesphere.cookingsimplerecipesgame","air.com.wowsomesphere.mylittlebabydailyactivities","com.wowsomesphere.indiangirlhairsalon","air.com.wowsomesphere.waterparkcleaning","air.com.wowsomesphere.bakerylandserveanddecoration","air.com.wowsomesphere.dessertscookingforparty"];
-          for(const id of ids){
+          for(const id of ["com.wowsomesphere.cookingsimplerecipesgame","air.com.wowsomesphere.mylittlebabydailyactivities","com.wowsomesphere.indiangirlhairsalon","air.com.wowsomesphere.waterparkcleaning","air.com.wowsomesphere.bakerylandserveanddecoration","air.com.wowsomesphere.dessertscookingforparty"]){
             const result=await fetchRatedApp(id,{api:gplay});
-            console.log('PUBLIC_RATING '+JSON.stringify({id,primaryScore:result.app?.score,primaryCount:result.app?.ratings,minInstalls:result.app?.minInstalls,recovered:result.metrics,country:result.country}));
+            if(!result.app)throw new Error('Public app details unavailable');
+            console.log('PUBLIC_RATING '+JSON.stringify({id,primaryScore:result.app.score,primaryCount:result.app.ratings,minInstalls:result.app.minInstalls,recovered:result.metrics,country:result.country}));
             await new Promise(r=>setTimeout(r,1500));
           }
           JS
@@ -34,24 +50,10 @@ jobs:
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
         run: node verify-playstore-repair.mjs capture
-      - name: Backfill Play Store tracking and developer names
+      - name: Refresh only the six requested examples
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
-        run: node sync-playstore-developers.js
-      - name: Populate App Store developer names
-        env:
-          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
-        run: node sync-appstore-developers.js
-      - name: Populate any new Apple catalog entries
-        env:
-          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
-          NEW_ONLY: '1'
-          LIMIT: '0'
-        run: node sync-appstore.js
-      - name: Retry incomplete Play Store ratings
-        env:
-          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
-          MISSING_RATINGS_ONLY: '1'
+          TARGET_PACKAGES: '["com.wowsomesphere.cookingsimplerecipesgame","air.com.wowsomesphere.mylittlebabydailyactivities","com.wowsomesphere.indiangirlhairsalon","air.com.wowsomesphere.waterparkcleaning","air.com.wowsomesphere.bakerylandserveanddecoration","air.com.wowsomesphere.dessertscookingforparty"]'
           LIMIT: '0'
         run: node sync-playstore.js
       - name: Verify preserved values and populated tracking
