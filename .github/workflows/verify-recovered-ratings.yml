@@ -1,0 +1,39 @@
+name: Verify recovered ratings in main database
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-recovered-ratings.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - run: npm install
+      - run: node --test test-mobile-discovery.mjs test-playstore-ratings.mjs
+      - name: Verify the four recovered public examples are populated in main
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {google} from 'googleapis';
+          import {packageId} from './playstore-discovery.js';
+          import {appRatings,completeRatings} from './playstore-ratings.js';
+          const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets.readonly']});
+          const sheets=google.sheets({version:'v4',auth});
+          try{
+            const r=await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:'PlayStore',valueRenderOption:'UNFORMATTED_VALUE'});
+            const rows=r.data.values||[],h=rows[0]||[];
+            for(const id of ["air.com.wowsomesphere.mylittlebabydailyactivities","air.com.wowsomesphere.waterparkcleaning","air.com.wowsomesphere.bakerylandserveanddecoration","air.com.wowsomesphere.dessertscookingforparty"]){
+              const row=rows.slice(1).find(row=>(packageId(row[h.indexOf('package_id')])||packageId(row[h.indexOf('url')]))===id);
+              assert(row);
+              assert(completeRatings(appRatings({score:row[h.indexOf('rating')]||row[h.indexOf('rating_score')],ratings:row[h.indexOf('rating_count')]})));
+            }
+            console.log('Verified: all four recovered examples have a rating and rating count saved in the main database.');
+          }catch{console.error('Saved example verification failed; no private data has been printed.');process.exitCode=1;}
+          JS

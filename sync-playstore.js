@@ -39,7 +39,7 @@ async function main(){
   const targets=process.env.TARGET_PACKAGES?new Set(JSON.parse(process.env.TARGET_PACKAGES).map(packageId).filter(Boolean)):null;
   const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets']});
   const sheets=google.sheets({version:'v4',auth});
-  const rows=(await sheets.spreadsheets.values.get({spreadsheetId,range:sheetName})).data.values||[];
+  const rows=(await sheets.spreadsheets.values.get({spreadsheetId,range:sheetName,valueRenderOption:'UNFORMATTED_VALUE'})).data.values||[];
   const headers=(rows[0]||[]).map(h=>String(h).trim());
   const col=Object.fromEntries(headers.map((h,i)=>[h,i]));
   if(col.package_id===undefined)throw new Error('missing_package_id');
