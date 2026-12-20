@@ -1,0 +1,38 @@
+name: Sync Epic Games
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Cate jocuri (0 = toate, 2 pentru test)'
+        required: false
+        default: '0'
+      new_only:
+        description: 'Doar randuri fara nume? (1 = da)'
+        required: false
+        default: '0'
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'schedule' && format('scheduled-epicgames-{0}', github.run_id) || 'games-db-sheets-sync' }}
+  queue: max
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install
+      - run: node --test test-epicgames.mjs
+      - name: Run Epic Games sync
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          LIMIT: ${{ github.event.inputs.limit }}
+          NEW_ONLY: ${{ github.event.inputs.new_only }}
+        run: node sync-epicgames.js

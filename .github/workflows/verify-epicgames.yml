@@ -1,0 +1,59 @@
+name: Verify Epic Games integration
+on:
+  push:
+    paths: ['.github/workflows/verify-epicgames.yml']
+permissions:
+  contents: read
+concurrency:
+  group: games-db-sheets-sync
+  queue: max
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install
+      - run: node --test test-epicgames.mjs
+      - name: Sync the two public examples
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          TARGET_EPIC_SLUGS: '["robotzi-rocket-sleigh-f4a962","bear-and-breakfast-77c209"]'
+        run: node sync-epicgames.js
+      - name: Verify the two examples in Sheets
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          node --input-type=module <<'JS'
+          import { google } from 'googleapis';
+          import { epicSlug } from './epicgames-data.js';
+          try {
+            const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets.readonly']});
+            const sheets=google.sheets({version:'v4',auth});
+            const r=await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:"'EpicGames'",valueRenderOption:'UNFORMATTED_VALUE'});
+            const [headers,...rows]=r.data.values||[];
+            const fields=['url','epic_slug','name','developer','publisher','release_date','status','genres','features','platforms','price_current','price_original','price_discount','review_rating','opencritic_score','opencritic_recommend','capsule_image','last_synced','sync_status'];
+            if(!headers||!fields.every(f=>headers.includes(f)))throw new Error('schema');
+            const col=new Map(headers.map((h,i)=>[h,i]));
+            const expect=[['robotzi-rocket-sleigh-f4a962','RObotzi Rocket Sleigh','Creative Monkeyz','Creative Monkeyz','2026-12-16'],['bear-and-breakfast-77c209','Bear and Breakfast','Gummy Cat','Armor Games Studios','2022-07-28']];
+            for(const [slug,name,dev,pub,date] of expect){
+              const matches=rows.filter(row=>{try{return epicSlug(row[col.get('url')])===slug;}catch{return false;}});
+              if(!matches.length)throw new Error('sample absent');
+              for(const row of matches){
+                const get=k=>row[col.get(k)];
+                if(get('epic_slug')!==slug||get('name')!==name||get('developer')!==dev||get('publisher')!==pub||get('release_date')!==date||get('status')!=='Released')throw new Error('metadata');
+                if(!get('genres')||!get('features')||!String(get('platforms')).includes('Windows')||!String(get('capsule_image')).startsWith('https://')||!get('last_synced'))throw new Error('metadata');
+                if(!/^(?:Free|\d+,\d{2} €)$/.test(String(get('price_current')))||!get('price_original')||!Number.isFinite(get('price_discount')))throw new Error('price');
+                if(slug.startsWith('bear-')&&(!(get('review_rating')>0&&get('review_rating')<=5)||!Number.isFinite(get('opencritic_score'))||!Number.isFinite(get('opencritic_recommend'))))throw new Error('ratings');
+                if(!/^(OK|Partial)/.test(get('sync_status')))throw new Error('status');
+              }
+            }
+            console.log('Verified both public examples: metadata, EUR prices, images, release dates and available ratings saved in Sheets.');
+          } catch(e) {
+            const allowed=['schema','sample absent','metadata','price','ratings','status'];
+            console.error('Epic verification failed: '+(allowed.includes(e.message)?e.message:'Sheets access or unexpected error'));
+            process.exitCode=1;
+          }
+          JS

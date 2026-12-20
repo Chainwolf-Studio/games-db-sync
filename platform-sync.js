@@ -95,7 +95,7 @@ export async function convertPriceToEur(result) {
   return result;
 }
 
-export async function runSync(sheetName, urlColumn, fetchGame) {
+export async function runSync(sheetName, urlColumn, fetchGame, { select, shouldStop } = {}) {
   const limit = Number(process.env.LIMIT || 0);
   if (!Number.isInteger(limit) || limit < 0) throw new Error('LIMIT trebuie sa fie un intreg pozitiv sau 0');
   const auth = new google.auth.GoogleAuth({
@@ -116,7 +116,7 @@ export async function runSync(sheetName, urlColumn, fetchGame) {
   for (let row = 1; row < rows.length; row++) {
     if (limit && attempted >= limit) break;
     const url = String(rows[row][columns.get(urlColumn)] || '').trim();
-    if (!url) continue;
+    if (!url || (select && !select(url))) continue;
     if (process.env.NEW_ONLY === '1' && String(rows[row][columns.get('name')] || '').trim()) continue;
     attempted++;
     let values;
@@ -144,6 +144,11 @@ export async function runSync(sheetName, urlColumn, fetchGame) {
     await sheets.spreadsheets.values.batchUpdate({ spreadsheetId: SPREADSHEET_ID,
       requestBody: { valueInputOption: 'RAW', data: updates },
     });
+    if (shouldStop?.()) {
+      console.log(`${sheetName}: sincronizare oprita controlat din cauza limitarii traficului`);
+      process.exitCode = 1;
+      break;
+    }
     await sleep(2000);
   }
   console.log(`${sheetName}: ${attempted} incercate, ${failed} esuate`);

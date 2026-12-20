@@ -53,3 +53,8 @@ jobs:
     uses: ./.github/workflows/sync-steam.yml
     secrets: inherit
 
+  epicgames:
+    needs: steam
+    if: ${{ !cancelled() && github.event.schedule == '17 5 * * *' }}
+    uses: ./.github/workflows/sync-epicgames.yml
+    secrets: inherit
