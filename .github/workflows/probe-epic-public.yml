@@ -1,0 +1,55 @@
+name: Probe public Epic storefront
+on:
+  push:
+    paths: ['.github/workflows/probe-epic-public.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Inspect public page and APIs
+        run: |
+          node --input-type=module <<'JS'
+          const slugs=['robotzi-rocket-sleigh-f4a962','bear-and-breakfast-77c209'];
+          async function get(url,opts={}) {
+            try {
+              const r=await fetch(url,{headers:{'User-Agent':'Mozilla/5.0','Accept':'*/*','Accept-Language':'en-US'},signal:AbortSignal.timeout(20000),...opts});
+              const t=await r.text();
+              console.log('HTTP',r.status,'length',t.length);
+              return r.ok?t:'';
+            } catch { console.log('Request unavailable');return ''; }
+          }
+          function inspect(obj,path='',depth=0){
+            if (!obj || typeof obj !== 'object' || depth>9) return;
+            if(Array.isArray(obj)){obj.slice(0,6).forEach((v,i)=>inspect(v,path+'.'+i,depth+1));return;}
+            for(const [k,v] of Object.entries(obj)){
+              const p=path+'.'+k;
+              if (/^(productName|namespace|offerId|sandboxId|developer|publisher|releaseDate|effectiveDate|offerType|averageRating|ratingValue|ratingCount|criticScore|topCriticAverage|percentRecommended|platforms|genres|features|currencyCode|originalPrice|discountPrice|pageSlug|_templateName|_slug|keyImages|productRatings|offerMappings|customAttributes|tags|comingSoon|isComingSoon|releaseStatus|pageType)$/i.test(k)) console.log(p,JSON.stringify(v)?.slice(0,2200));
+              if(typeof v==='object') inspect(v,p,depth+1);
+            }
+          }
+          for(const slug of slugs){
+            console.log('PUBLIC SAMPLE',slug);
+            const html=await get('https://store.epicgames.com/p/'+slug+'?lang=en-US');
+            console.log('HTML markers', ['__APOLLO_STATE__','__NEXT_DATA__','__INITIAL_STATE__','application/ld+json','getProductResult','Developer','Top Critic Average'].map(k=>k+':'+html.indexOf(k)).join(' '));
+            for(const k of ['__APOLLO_STATE__','__NEXT_DATA__','__INITIAL_STATE__','application/ld+json','"averageRating"','"originalPrice"','"developer"','"topCriticAverage"','"releaseDate"']){
+              const i=html.indexOf(k);if(i>=0)console.log('marker',k,html.slice(Math.max(0,i-60),i+400).replace(/[\r\n]/g,' '));
+            }
+            const raw=await get('https://store-content.ak.epicgames.com/api/en-US/content/products/'+slug);
+            let doc;try{doc=JSON.parse(raw);}catch{}
+            if(doc){console.log('content keys',Object.keys(doc).join(','));inspect(doc);}
+            const vars={pageSlug:slug,locale:'en-US'};
+            const q=new URLSearchParams({operationName:'getMappingByPageSlug',variables:JSON.stringify(vars),extensions:JSON.stringify({persistedQuery:{version:1,sha256Hash:'781fd69ec8116125fa8dc245c0838198cdf5283e31647d08dfa27f45ee8b1f30'}})});
+            const mapping=await get('https://store.epicgames.com/graphql?'+q);
+            console.log('mapping',mapping.slice(0,2000));
+            if(doc?.namespace){
+              const query='query { Catalog { searchStore(namespace: '+JSON.stringify(doc.namespace)+', country: "DE", locale: "en-US", count: 15) { elements { id namespace title offerType status releaseDate keyImages {type url} customAttributes {key value} offerMappings {pageSlug pageType} tags {name groupName} price(country:"DE") {totalPrice { originalPrice discountPrice currencyCode }} } } } }';
+              const ret=await get('https://store.epicgames.com/graphql?'+new URLSearchParams({query}));
+              try{const j=JSON.parse(ret);console.log('searchStore errors',JSON.stringify(j.errors||[]).slice(0,1500));inspect(j);}catch{}
+            }
+          }
+          JS
