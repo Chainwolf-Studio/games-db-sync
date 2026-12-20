@@ -43,6 +43,11 @@ test('unreleased free placeholder does not become price Free, paid preorder allo
   assert.equal(free.status,'Coming Soon');assert.equal(free.price_current,'');assert.equal(free.price_original,'');
   assert.equal(run({offer:future,prices:{DE:price(1499,1499)}}).data.price_current,'14,99 €');
 });
+test('no release evidence means a zero placeholder is not free',()=>{
+  const uncertain={...offer,releaseDate:null,pcReleaseDate:null,effectiveDate:null};
+  assert.equal(run({offer:uncertain,prices:{DE:price(0,0)}}).data.price_current,undefined);
+  assert.equal(run({offer:{...uncertain,tags:[{id:'1310',name:'EARLY ACCESS'}]},prices:{DE:price(0,0)}}).data.price_current,'Free');
+});
 test('reject demos and unrelated offers',()=>{
   for(const o of [{...offer,offerType:'DEMO'},{...offer,isCodeRedemptionOnly:true},{...offer,offerMappings:[{pageSlug:'other'}]}]) assert.throws(()=>run({offer:o}));
 });
@@ -54,12 +59,12 @@ test('client uses exact slug, correct country and caches tag reference data',asy
     if(p==='/offers/'+id+'?locale=en-US')return Response.json({...offer,countriesBlacklist:['DE']});
     if(p==='/tags')return Response.json(tags);
     if(p.endsWith('/polls'))return Response.json({averageRating:4.6});
-    if(p.endsWith('/ratings'))return new Response('',{status:404});
+    if(p.endsWith('/ratings'))return new Response('',{status:200});
     if(p.endsWith('/price?country=FR'))return Response.json(price(269,269));
     throw Error('unexpected path');
   };
   const client=epicClient(fetcher,async()=>{});
-  for(let i=0;i<2;i++)assert.equal((await client.fetchGame('https://store.epicgames.com/p/'+slug)).data.price_current,'2,69 €');
+  for(let i=0;i<2;i++){const result=await client.fetchGame('https://store.epicgames.com/p/'+slug);assert.equal(result.data.price_current,'2,69 €');assert.deepEqual(result.warnings,['pret EUR din regiunea FR']);}
   assert.equal(paths.filter(x=>x==='/tags').length,1);assert.ok(!paths.some(x=>x.endsWith('country=DE')));
 });
 test('429 prevents further network requests',async()=>{

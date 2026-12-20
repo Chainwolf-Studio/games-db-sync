@@ -1,4 +1,5 @@
 name: Verify Epic Games integration
+# Recheck empty rating responses and unknown release placeholders.
 on:
   push:
     paths: ['.github/workflows/verify-epicgames.yml']

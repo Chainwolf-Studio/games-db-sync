@@ -68,7 +68,7 @@ export function parseEpic({slug, id, offer, tags, prices = {}, polls, critics, p
     if (!eligibility(offer,country)) continue;
     const value = regionPrice(prices[country], id);
     if (!value) continue;
-    if (comingSoon && value.price_current === 'Free') break;
+    if (value.price_current === 'Free' && !['Released','Early Access'].includes(status)) break;
     Object.assign(data,value);
     if (country !== 'DE') warnings.push('pret EUR din regiunea FR');
     break;
@@ -101,7 +101,11 @@ export function epicClient(fetcher = fetch, wait = sleep) {
       if(response.status===404 && optional) return null;
       if(response.status>=500 && i===0){await wait(1500);continue;}
       if(!response.ok) throw new Error('EGData HTTP '+response.status);
-      try { return await response.json(); } catch { throw new Error('Raspuns EGData invalid'); }
+      try {
+        const body = await response.text();
+        if (optional && !body.trim()) return null;
+        return JSON.parse(body);
+      } catch { throw new Error('Raspuns EGData invalid'); }
     }
     throw new Error('EGData indisponibil');
   }
