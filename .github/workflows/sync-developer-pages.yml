@@ -1,6 +1,17 @@
 name: Sync developer pages
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Selecteaza platforma pentru sincronizare'
+        required: true
+        type: choice
+        default: 'All'
+        options:
+          - 'All'
+          - 'Steam'
+          - 'Play Store'
+          - 'App Store'
 permissions:
   contents: read
 concurrency:
@@ -17,6 +28,7 @@ jobs:
       - run: npm install
       - name: Discover Play Store developer catalogs
         id: playstore
+        if: ${{ success() && (inputs.platform == 'All' || inputs.platform == 'Play Store') }}
         timeout-minutes: 10
         continue-on-error: true
         env:
@@ -24,7 +36,7 @@ jobs:
         run: node sync-playstore-developers.js
       - name: Discover App Store developer catalogs
         id: appstore
-        if: ${{ !cancelled() }}
+        if: ${{ success() && (inputs.platform == 'All' || inputs.platform == 'App Store') }}
         timeout-minutes: 10
         continue-on-error: true
         env:
@@ -32,7 +44,7 @@ jobs:
         run: node sync-appstore-developers.js
       - name: Discover Steam developer catalogs
         id: steam
-        if: ${{ !cancelled() }}
+        if: ${{ success() && (inputs.platform == 'All' || inputs.platform == 'Steam') }}
         timeout-minutes: 15
         continue-on-error: true
         env:
