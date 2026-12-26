@@ -33,6 +33,16 @@ export function parseSteamDeveloper(input) {
     return { id: 'creator:'+role+':'+vanity.toLowerCase(), kind:'creator', role, vanity,
       url: STORE+'/'+role+'/'+vanity+'/' };
   }
+  // Steam also exposes official creator homes under their numeric curator clan ID.
+  // Ignore the optional vanity suffix and canonicalize aliases to the numeric URL.
+  const curator = u.pathname.match(/^\/curator\/(\d+)(?:-[a-z0-9_-]+)?\/?$/i);
+  if (curator) {
+    const clan = Number(curator[1]);
+    if (!Number.isSafeInteger(clan) || clan < 1 || clan > 0xffffffff) throw Error('invalid_steam_curator_id');
+    const id = String(clan);
+    return { id:'creator:curator:'+id, kind:'creator', role:'curator', vanity:id,
+      url: STORE+'/curator/'+id+'/' };
+  }
   if (/^\/search\/?$/.test(u.pathname)) {
     const keys = ['developer','publisher'].filter(k => u.searchParams.has(k));
     if (keys.length !== 1 || u.searchParams.getAll(keys[0]).length !== 1) throw Error('invalid_steam_developer_search');
@@ -47,9 +57,14 @@ export function parseSteamDeveloper(input) {
 export function creatorName(html) {
   const $ = load(html);
   if (!$('body.creatorhome').length) throw Error('invalid_steam_creator_page');
-  const title = $('title').first().text().trim().match(/^Steam (?:Developer|Publisher|Franchise):\s*(.+)$/i)?.[1]?.trim();
-  if (!title) throw Error('invalid_steam_creator_title');
-  return title;
+  const title = $('title').first().text().trim().match(/^Steam (Developer|Publisher|Franchise|Curator):\s*(.+)$/i);
+  if (!title?.[2]?.trim()) throw Error('invalid_steam_creator_title');
+  // A normal Steam curator recommends other people's games. A numeric creator
+  // home looks similar, but Steam explicitly marks it as a creator homepage.
+  if (title[1].toLowerCase() === 'curator' &&
+      !$('script').toArray().some(el => /\b(?:var\s+)?g_bIsCreatorHome\s*=\s*true\b/.test($(el).text())))
+    throw Error('steam_curator_not_creator_home');
+  return title[2].trim();
 }
 
 // Never collect featured items, bundles or DLC merely because their links occur

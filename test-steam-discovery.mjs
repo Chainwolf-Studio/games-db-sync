@@ -95,3 +95,35 @@ test('429 stops more network requests',async()=>{
   await assert.rejects(client.validateNew('1'));assert.equal(client.rateLimited,true);
   await assert.rejects(client.validateNew('2'));assert.equal(count,1);
 });
+
+test('numeric creator URLs and their descriptive aliases normalize to the same source',()=>{
+  const base=root+'/curator/44750800';
+  const parsed=parseSteamDeveloper(base);
+  assert.equal(parsed.id,'creator:curator:44750800');
+  assert.equal(parsed.url,base+'/');
+  assert.deepEqual(parseSteamDeveloper(base+'-Street-Art-Studios/?l=english'),parsed);
+  for(const u of [root+'/curator/0',root+'/curator/4294967296',root+'/curator/abc',base+'/admin',base+'/lists'])assert.throws(()=>parseSteamDeveloper(u));
+});
+test('numeric creator homepage is accepted, but ordinary review curator is rejected',async()=>{
+  const html='<html><head><title>Steam Curator: Street Art Studios</title></head><body class="curator creatorhome"><script>var g_bIsCreatorHome = true;</script></body></html>';
+  assert.equal(creatorName(html),'Street Art Studios');
+  assert.throws(()=>creatorName(html.replace('= true','= false')));
+  assert.throws(()=>creatorName(html.replace('curator creatorhome','curator')));
+  const source=parseSteamDeveloper(root+'/curator/44750800-Street-Art-Studios');
+  const client=steamDiscoveryClient(async url=>{
+    const u=new URL(url);
+    if(u.pathname==='/curator/44750800/')return new Response(html);
+    assert.equal(u.pathname,'/curator/44750800/ajaxgetfilteredrecommendations/');
+    assert.equal(u.searchParams.get('app_types'),'game');
+    return Response.json(u.searchParams.get('sort')==='upcoming'?page(['1966200'],1,0,'creator'):page(['4342570'],1,0,'creator'));
+  },async()=>{});
+  assert.deepEqual(await client.discover(source.id,source),{ids:['4342570','1966200'],capped:false,name:'Street Art Studios'});
+});
+test('unrelated curator is rejected before fetching any game recommendations',async()=>{
+  const source=parseSteamDeveloper(root+'/curator/12345');
+  let calls=0;
+  const client=steamDiscoveryClient(async()=>{
+    calls++;return new Response('<title>Steam Curator: Reviews</title><body class="curator"><script>var g_bIsCreatorHome = false;</script></body>');
+  },async()=>{});
+  await assert.rejects(client.discover(source.id,source));assert.equal(calls,1);
+});
