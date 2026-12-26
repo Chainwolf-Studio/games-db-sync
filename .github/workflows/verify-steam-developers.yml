@@ -1,0 +1,114 @@
+name: Verify Steam developer discovery
+on:
+  push:
+    paths: ['.github/workflows/verify-steam-developers.yml']
+permissions:
+  contents: read
+concurrency:
+  group: games-db-sheets-sync
+  queue: max
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SEED_DEVELOPER_URLS: '["https://store.steampowered.com/developer/chainwolf-studio","https://store.steampowered.com/search/?developer=Sand%20Sailor%20Studio","https://store.steampowered.com/publisher/galacticcrowsinc","https://store.steampowered.com/developer/Breadcrumbs"]'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install
+      - run: node --test test-steam-discovery.mjs test-mobile-discovery.mjs
+      - name: Validate the four public Steam catalogs
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          node --input-type=module <<'JS'
+          import { google } from 'googleapis';
+          import { writeFileSync } from 'node:fs';
+          import { parseSteamDeveloper, steamAppId, steamDiscoveryClient } from './steam-discovery.js';
+          try {
+            const client=steamDiscoveryClient();
+            const known=[['3815000'],['1898300','308060','865980'],['4668080','4215820'],['888530','1966200']];
+            const expected=[];
+            const targets=new Set();
+            for(const [i,url] of JSON.parse(process.env.SEED_DEVELOPER_URLS).entries()) {
+              const source=parseSteamDeveloper(url), out=await client.discover(source.id,source);
+              if(out.capped || !known[i].every(id=>out.ids.includes(id)))throw Error('catalog');
+              if(out.ids.some(id=>['4051480','1462090','1451180','5207380'].includes(id)))throw Error('non-game');
+              expected.push({source:source.id,name:out.name,ids:out.ids});
+              out.ids.forEach(id=>targets.add(id));
+              console.log('Public example '+(i+1)+': '+out.ids.length+' base games visible in the catalog');
+            }
+            for(const id of ['3815000','1966200','4668080','4215820']) if(!await client.validateNew(id))throw Error('game type');
+            for(const id of ['4051480','1462090','1451180']) if(await client.validateNew(id))throw Error('non-game');
+            const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets.readonly']});
+            const sheets=google.sheets({version:'v4',auth});
+            const r=await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:"'Steam'"});
+            const [headers,...rows]=r.data.values||[];
+            if(!headers?.includes('appid')||!headers.includes('store_url'))throw Error('schema');
+            const before={};
+            for(const row of rows){
+              const id=steamAppId(row[headers.indexOf('appid')])||steamAppId(row[headers.indexOf('store_url')]);
+              if(targets.has(id))before[id]=(before[id]||0)+1;
+            }
+            writeFileSync(process.env.RUNNER_TEMP+'/steam-discovery-baseline.json',JSON.stringify({expected,before,targets:[...targets]}));
+            console.log('Public catalog type checks passed.');
+          } catch(e) {
+            const reasons=['catalog','non-game','game type','schema'];
+            console.error('Public catalog preflight failed: '+(reasons.includes(e.message)?e.message:'request or access unavailable'));
+            process.exitCode=1;
+          }
+          JS
+      - name: Create Steam Developers and import missing games
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: node sync-steam-developers.js
+      - name: Replay catalog discovery to verify idempotence
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          ASSERT_NO_ADDITIONS: '1'
+        run: node sync-steam-developers.js
+      - name: Verify the two Steam sheets
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          node --input-type=module <<'JS'
+          import { google } from 'googleapis';
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { steamAppId, parseSteamDeveloper } from './steam-discovery.js';
+          try {
+            const {expected,before,targets}=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/steam-discovery-baseline.json'));
+            const auth=new google.auth.GoogleAuth({credentials:JSON.parse(process.env.GOOGLE_CREDENTIALS),scopes:['https://www.googleapis.com/auth/spreadsheets.readonly']});
+            const sheets=google.sheets({version:'v4',auth});
+            const read=async title=>(await sheets.spreadsheets.values.get({spreadsheetId:'1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k',range:"'"+title+"'",valueRenderOption:'UNFORMATTED_VALUE'})).data.values||[];
+            const [[headers,...rows],[src,...sources]]=await Promise.all([read('Steam'),read('Steam Developers')]);
+            if(!['developer_url','enabled','name','last_checked','sync_status','games_found','games_added'].every(x=>src?.includes(x)))throw Error('headers');
+            for(const exp of expected){
+              const row=sources.find(r=>{try{return parseSteamDeveloper(r[src.indexOf('developer_url')]).id===exp.source;}catch{return false;}});
+              if(!row||row[src.indexOf('name')]!==exp.name||row[src.indexOf('sync_status')]!=='OK'||Number(row[src.indexOf('games_found')])!==exp.ids.length||Number(row[src.indexOf('games_added')])!==0)throw Error('catalog status');
+            }
+            const counts={};
+            for(const row of rows) {
+              const id=steamAppId(row[headers.indexOf('appid')])||steamAppId(row[headers.indexOf('store_url')]);
+              if(targets.includes(id)) counts[id]=(counts[id]||0)+1;
+            }
+            if(targets.some(id=>counts[id]!==Math.max(1,before[id]||0)))throw Error('duplicate or absent');
+            appendFileSync(process.env.GITHUB_ENV,'TARGET_APPIDS='+JSON.stringify(targets)+'\n');
+            console.log('Verified four source rows and all public base-game IDs in Steam; no duplicate rows added on replay.');
+          } catch(e) {
+            console.error('Steam sheet verification failed: '+(['headers','catalog status','duplicate or absent'].includes(e.message)?e.message:'access unavailable'));
+            process.exitCode=1;
+          }
+          JS
+      - name: Populate metadata for newly imported public examples
+        id: metadata
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          NEW_ONLY: '1'
+        run: node sync-steam.js
+      - name: Report incomplete metadata
+        if: ${{ !cancelled() && steps.metadata.outcome == 'failure' }}
+        run: exit 1

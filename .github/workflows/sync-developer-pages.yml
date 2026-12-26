@@ -9,7 +9,7 @@ concurrency:
 jobs:
   catalogs:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,6 +30,14 @@ jobs:
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
         run: node sync-appstore-developers.js
+      - name: Discover Steam developer catalogs
+        id: steam
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        continue-on-error: true
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: node --test test-steam-discovery.mjs && node sync-steam-developers.js
       - name: Report incomplete catalogs
-        if: ${{ !cancelled() && (steps.playstore.outcome == 'failure' || steps.appstore.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.playstore.outcome == 'failure' || steps.appstore.outcome == 'failure' || steps.steam.outcome == 'failure') }}
         run: exit 1

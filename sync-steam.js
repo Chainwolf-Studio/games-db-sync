@@ -22,6 +22,7 @@ const REGION_CURRENCY = { US: 'USD', GB: 'GBP' };
 const SLEEP_MS = 2500;         // bland cu Akamai
 const LIMIT = parseInt(process.env.LIMIT || '0', 10);
 const SOCIAL_ONLY = process.argv.includes('--social-only');
+const TARGET_APPIDS = process.env.TARGET_APPIDS ? new Set(JSON.parse(process.env.TARGET_APPIDS).map(String)) : null;
 const NEW_ONLY = process.env.NEW_ONLY === '1';  // 1 = proceseaza doar randuri fara 'name'
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 
@@ -236,7 +237,7 @@ async function main(){
   for (let r=1; r<rows.length; r++){
     if (LIMIT>0 && processed>=LIMIT) break;
     const appid=String(rows[r][col['appid']]||'').trim();
-    if (!/^\d+$/.test(appid)) continue;
+    if (!/^\d+$/.test(appid) || (TARGET_APPIDS && !TARGET_APPIDS.has(appid))) continue;
 
     if (NEW_ONLY && col['name'] !== undefined && String(rows[r][col['name']]||'').trim() !== '') continue;
     console.log(`[${r}] ${appid} ...`);

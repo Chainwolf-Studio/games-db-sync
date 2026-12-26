@@ -11,6 +11,10 @@ on:
         description: 'Doar randuri noi? (1 = da, doar jocuri fara date)'
         required: false
         default: '0'
+      developer_url:
+        description: 'Optional: importa catalogul developerului/publisherului Steam'
+        required: false
+        default: ''
   workflow_call:
 
 concurrency:
@@ -26,9 +30,22 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
       - run: npm install
+      - run: node --test test-steam-discovery.mjs test-mobile-discovery.mjs
+      - name: Discover Steam developer catalogs
+        id: discovery
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 5 * * *') || (github.event_name == 'workflow_dispatch' && github.event.inputs.developer_url != '') }}
+        timeout-minutes: 15
+        continue-on-error: true
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          DEVELOPER_URL: ${{ github.event.inputs.developer_url }}
+        run: node sync-steam-developers.js
       - name: Run sync
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
           LIMIT: ${{ github.event.inputs.limit }}
           NEW_ONLY: ${{ github.event.inputs.new_only }}
         run: node sync-steam.js
+      - name: Report incomplete catalogs
+        if: ${{ !cancelled() && steps.discovery.outcome == 'failure' }}
+        run: exit 1
