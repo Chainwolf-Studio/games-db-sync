@@ -92,7 +92,12 @@ async function followers(platform, input) {
       catch { result = { status: 'unavailable' }; }
       const value = result.status === 'ok' ? count(result.count) : null;
       if (value !== null) return value;
-      if (result.status !== 'not_found') {
+      // TikTok can return no usable follower count for a single profile. Do not
+      // disable the whole platform for that profile: keep its saved value and
+      // try the next distinct handle. Explicit access blocks still pause TikTok.
+      if (platform === 'tiktok' && result.status === 'unavailable') {
+        console.warn('tiktok: profil fara date disponibile; se continua cu urmatorul profil.');
+      } else if (result.status !== 'not_found') {
         paused.add(platform);
         console.warn(`${platform}: colectarea urmaritorilor a fost oprita pentru aceasta rulare; valorile existente se pastreaza.`);
       }

@@ -28,10 +28,31 @@ try {
   assert.equal(await instagramFollowers('blocked_profile'),null);
   assert.equal(await instagramFollowers('another_profile'),null);
   assert.equal(calls,2);
-  globalThis.fetch=async()=>{calls++;return new Response('<html>Challenge</html>');};
+  // A missing data blob is not enough to conclude that TikTok blocked the
+  // runner. The next profile must still get a request and its real count.
+  globalThis.fetch=async()=>{calls++;return new Response('<html>Profile unavailable</html>');};
   assert.equal(await tiktokFollowers('profile'),null);
-  assert.equal(await tiktokFollowers('other_profile'),null);
+  assert.equal(await tiktokFollowers('PROFILE'),null); // cache the failed profile
   assert.equal(calls,3);
+  globalThis.fetch=async()=>{calls++;return new Response(tiktok({statsV2:{followerCount:'1234'}}));};
+  assert.equal(await tiktokFollowers('other_profile'),1234);
+  assert.equal(calls,4);
+  // A missing profile, an isolated network error or a 5xx must not prevent
+  // collecting other profiles.
+  globalThis.fetch=async()=>{calls++;return new Response('',{status:404});};
+  assert.equal(await tiktokFollowers('missing_profile'),null);
+  globalThis.fetch=async()=>{calls++;throw new Error('test network error');};
+  assert.equal(await tiktokFollowers('network_error'),null);
+  globalThis.fetch=async()=>{calls++;return new Response('',{status:503});};
+  assert.equal(await tiktokFollowers('server_error'),null);
+  globalThis.fetch=async()=>{calls++;return new Response(tiktok({statsV2:{followerCount:'0'}}));};
+  assert.equal(await tiktokFollowers('zero_followers'),0);
+  assert.equal(calls,8);
+  // A real access/rate block must still pause further TikTok requests.
+  globalThis.fetch=async()=>{calls++;return new Response('',{status:429});};
+  assert.equal(await tiktokFollowers('rate_limited'),null);
+  assert.equal(await tiktokFollowers('after_rate_limit'),null);
+  assert.equal(calls,9);
   delete process.env.X_COOKIES;
   assert.equal(await twitterFollowers('nasa'),null);
   assert.equal(await twitterFollowers('nasa/../other'),null);
