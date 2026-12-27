@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseDeveloperUrl, packageId, gameData, collectDeveloper, enabled, gameIndex, gameWriter } from './playstore-discovery.js';
+import { parseDeveloperUrl, packageId, gameData, collectDeveloper, enabled, gameIndex, gameWriter, createPlayStoreDiscovery } from './playstore-discovery.js';
 
 test('developer URLs support numeric IDs and encoded publisher names', () => {
   assert.equal(parseDeveloperUrl('https://play.google.com/store/apps/dev?id=123456&hl=en').id, '123456');
@@ -85,4 +85,48 @@ test('developer catalog includes all 19 titles even when four are outside game c
   assert.equal(result.games, 19);
   assert.equal(result.failed, 0);
   assert.equal(writes.length, 19);
+});
+
+test('production discovery validates new IDs by actual Play category, not name, and caches successful details', async () => {
+  const calls = [];
+  const apps = {
+    'com.example.game': { genreId: 'GAME_ACTION' },
+    'com.example.tool': { genreId: 'TOOLS' },
+    'com.example.secondary': { genreId: 'ENTERTAINMENT', categories: [{id:'GAME_CASUAL'}] },
+    'com.example.unknown': {},
+  };
+  const client = createPlayStoreDiscovery({
+    developer: async opts => {
+      assert.equal(opts.num,1000);
+      assert.equal(opts.country,'de');
+      assert.equal(opts.requestOptions.retry.limit,0);
+      return Object.keys(apps).map(appId=>({appId,developer:'Studio'}));
+    },
+    app: async opts => {
+      calls.push(opts.appId);
+      assert.equal(opts.requestOptions.timeout.request,15000);
+      return {appId:opts.appId,title:'Game in the title',...apps[opts.appId]};
+    },
+  },async()=>{});
+  assert.deepEqual(await client.discover('Studio'),{ids:Object.keys(apps),name:'Studio',capped:false});
+  assert.deepEqual(calls,[]);
+  assert.equal(await client.validateNew('com.example.game'),true);
+  assert.equal(await client.validateNew('com.example.tool'),false);
+  assert.equal(await client.validateNew('com.example.secondary'),true);
+  await assert.rejects(client.validateNew('com.example.unknown'),/category_missing/);
+  assert.equal(await client.validateNew('com.example.game'),true);
+  assert.equal(calls.length,4);
+});
+
+test('production discovery stops requesting data after Play Store throttles',async()=>{
+  let requests=0;
+  const client=createPlayStoreDiscovery({
+    app:async()=>{requests++;throw Object.assign(new Error('throttled'),{statusCode:429});},
+    developer:async()=>{requests++;return [];},
+  },async()=>{});
+  await assert.rejects(client.validateNew('com.example.game'));
+  assert.equal(client.rateLimited,true);
+  await assert.rejects(client.validateNew('com.example.other'),/rate_limited/);
+  await assert.rejects(client.discover('Studio'),/rate_limited/);
+  assert.equal(requests,1);
 });

@@ -54,8 +54,60 @@ export function enabled(value) {
   return !['0', 'false', 'no', 'nu'].includes(String(value ?? '').trim().toLowerCase());
 }
 
+function playCategoryIds(app) {
+  return [app?.genreId, ...(Array.isArray(app?.categories) ? app.categories.map(c => c?.id) : [])]
+    .filter(id => typeof id === 'string' && id.trim());
+}
+
 export function isGame(app) {
-  return [app.genreId, ...(app.categories || []).map(c => c.id)].some(id => /^GAME(?:_|$)/.test(id || ''));
+  return playCategoryIds(app).some(id => /^GAME(?:_|$)/.test(id));
+}
+
+// The portfolio listing does not reliably include categories. Check details only
+// for previously unknown IDs, instead of requesting the complete catalog again.
+export function createPlayStoreDiscovery(api, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  const requestOptions = { timeout: { request: 15000 }, retry: { limit: 0 } };
+  const details = new Map();
+  let rateLimited = false;
+
+  async function request(fn) {
+    if (rateLimited) throw new Error('playstore_rate_limited');
+    try { return await fn(); }
+    catch (error) {
+      if (Number(error?.statusCode ?? error?.response?.statusCode ?? error?.status) === 429) rateLimited = true;
+      throw error;
+    }
+  }
+
+  async function detail(id) {
+    if (details.has(id)) return details.get(id);
+    await wait(1000);
+    const app = await request(() => api.app({ appId: id, country: 'de', lang: 'en', requestOptions }));
+    if (!app || app.appId !== id || !app.title) throw new Error('playstore_invalid_details');
+    details.set(id, app);
+    return app;
+  }
+
+  return {
+    get rateLimited() { return rateLimited; },
+    async discover(id) {
+      const apps = await request(() => api.developer({ devId: id, country: 'de', lang: 'en', num: 1000, requestOptions }));
+      if (!Array.isArray(apps)) throw new Error('invalid_listing');
+      let name = apps.find(a => typeof a.developer === 'string' && a.developer.trim())?.developer;
+      if (!name && apps[0]?.appId) {
+        try { name = (await detail(apps[0].appId)).developer; }
+        catch (error) { if (rateLimited) throw error; }
+      }
+      return { ids: apps.map(a => a.appId), capped: apps.length >= 1000, name };
+    },
+    async validateNew(id) {
+      const app = await detail(id);
+      // A failed/missing classification is not proof of a non-game: mark the
+      // source as incomplete and retry on the next sync, without importing it.
+      if (!playCategoryIds(app).length) throw new Error('playstore_category_missing');
+      return isGame(app);
+    },
+  };
 }
 
 export function gameData(app) {
@@ -90,7 +142,7 @@ export async function collectDeveloper({ id, api, onGame, wait, num = 1000, game
     catch { failed++; continue; }
     if (!app || app.appId !== pkg || !app.title) { failed++; continue; }
     // Selected studios can publish games under Lifestyle/Entertainment/Food & Drink.
-    // Import their complete catalog unless a caller explicitly requests strict categories.
+    // This legacy collector retains its optional full-catalog mode.
     if (gamesOnly && !isGame(app)) continue;
     games++;
     // Sheet failures propagate: do not claim a successful sync after a failed write.

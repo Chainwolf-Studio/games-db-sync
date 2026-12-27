@@ -35,7 +35,8 @@ export function reserveItems({ index, nextRow, save, parseId, onExisting = async
 
 export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId, parseDeveloper, discover, appUrl, delayMs,
   urlColumn = 'url', extraSourceHeaders = [], seedUrls = [], validateNew, backfillId = false, shouldStop,
-  incompleteStatus = 'Partial — limita catalogului a fost atinsa' }) {
+  incompleteStatus = 'Partial — limita catalogului a fost atinsa',
+  emptyStatus = 'Verificare — catalog gol in regiunea DE' }) {
   const requiredHeaders = [...new Set([...sourceHeaders, ...extraSourceHeaders])];
   const auth = new google.auth.GoogleAuth({ credentials: JSON.parse(process.env.GOOGLE_CREDENTIALS), scopes: ['https://www.googleapis.com/auth/spreadsheets'] });
   const sheets = google.sheets({ version: 'v4', auth });
@@ -116,10 +117,10 @@ export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId
     if ((seedIds.size && !seedIds.has(developer.id)) || visited.has(developer.id)) continue;
     visited.add(developer.id);
     try {
-      const { ids, capped = false, name } = await discover(developer.id, developer);
+      const { ids, capped = false, incomplete: discoveryIncomplete = false, name } = await discover(developer.id, developer);
       const unique = [...new Set(ids.map(parseId).filter(Boolean))];
       activeDeveloperUrl = developer.url;
-      let added = 0, found = 0, incomplete = capped;
+      let added = 0, found = 0, incomplete = capped || discoveryIncomplete;
       if (validateNew) {
         for (const id of unique) {
           if (!index.has(id)) {
@@ -135,7 +136,7 @@ export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId
       }
       if (process.env.ASSERT_NO_ADDITIONS === '1' && added !== 0) throw new Error('unexpected_new_items_on_replay');
       await write(sourceSheet, i + 1, { name, last_checked: timestamp(), games_found: found, games_added: added,
-        sync_status: incomplete ? incompleteStatus : found ? 'OK' : 'Verificare — catalog gol in regiunea DE' }, headers);
+        sync_status: incomplete ? incompleteStatus : found ? 'OK' : emptyStatus }, headers);
       if (incomplete) errors++;
       console.log('Catalog verificat; intrarile noi sunt disponibile in fila principala.');
     } catch {

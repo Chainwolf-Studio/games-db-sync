@@ -36,13 +36,31 @@ export async function lookupApple(id, { developer = false, fetcher = fetch, time
   return data.results;
 }
 
+// Games is the App Store category 6014; a secondary Games category also
+// qualifies. Use both the label and the ID to handle localized or numeric data.
+function appleGenres(app) {
+  return [
+    app?.primaryGenreName, app?.primaryGenreId,
+    ...(Array.isArray(app?.genres) ? app.genres : []),
+    ...(Array.isArray(app?.genreIds) ? app.genreIds : []),
+  ].filter(value => (typeof value === 'string' || typeof value === 'number') && String(value).trim());
+}
+
+export function isAppleGame(app) {
+  return appleGenres(app).some(value => ['games', '6014'].includes(String(value).trim().toLowerCase()));
+}
+
 export async function discoverApple(id, fetcher = fetch) {
   const results = await lookupApple(id, { developer: true, fetcher });
   const apps = results.filter(a => a.wrapperType === 'software' && String(a.artistId) === id && appstoreId(a.trackId));
   const name = results.find(a => String(a.artistId) === id && a.artistName)?.artistName;
+  const ids = [...new Set(apps.filter(isAppleGame).map(a => appstoreId(a.trackId)))];
+  const classified = new Set(apps.filter(a => appleGenres(a).length).map(a => appstoreId(a.trackId)));
+  const incomplete = apps.some(a => !classified.has(appstoreId(a.trackId)));
   return {
-    ids: [...new Set(apps.map(a => appstoreId(a.trackId)))],
+    ids,
     capped: apps.length >= 200,
+    ...(incomplete ? { incomplete: true } : {}),
     ...(name ? {name} : {}),
   };
 }

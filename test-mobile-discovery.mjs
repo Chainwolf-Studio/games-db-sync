@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {appstoreId,appstoreDeveloper,discoverApple} from './appstore-discovery.js';
+import {appstoreId,appstoreDeveloper,discoverApple,isAppleGame} from './appstore-discovery.js';
 import {packageId} from './playstore-discovery.js';
 import {itemIndex,reserveItems} from './mobile-developer-sync.js';
 
@@ -15,21 +15,38 @@ test('App Store app and developer URLs are parsed separately across regions and 
   assert.throws(()=>appstoreDeveloper('https://apps.apple.com/us/app/id123456'));
 });
 
-test('Apple catalog excludes artist wrapper and unrelated developers, deduplicates iOS IDs, keeps non-games',async()=>{
+test('Apple developer catalog accepts primary or secondary Games only, excludes apps and other developers, and deduplicates IDs',async()=>{
   const fetcher=async url=>{
     assert.equal(url.searchParams.get('entity'),'software');
     assert.equal(url.searchParams.get('limit'),'200');
     assert.equal(url.searchParams.get('country'),'DE');
     return {ok:true,json:async()=>({results:[
-      {wrapperType:'artist',artistId:123},
+      {wrapperType:'artist',artistId:123,artistName:'Example Studio'},
       {wrapperType:'software',artistId:123,trackId:100,primaryGenreName:'Lifestyle'},
-      {wrapperType:'software',artistId:123,trackId:100},
-      {wrapperType:'software',artistId:123,trackId:101},
-      {wrapperType:'software',artistId:999,trackId:102},
+      {wrapperType:'software',artistId:123,trackId:101,primaryGenreName:'Games'},
+      {wrapperType:'software',artistId:123,trackId:101,primaryGenreName:'Games'},
+      {wrapperType:'software',artistId:123,trackId:102,primaryGenreName:'Entertainment',genres:['Entertainment','Games']},
+      {wrapperType:'software',artistId:123,trackId:103,genreIds:['6014','7001']},
+      {wrapperType:'software',artistId:123,trackId:104,primaryGenreId:6014},
+      {wrapperType:'software',artistId:999,trackId:105,primaryGenreName:'Games'},
+      {wrapperType:'software',artistId:123,trackId:106,primaryGenreId:6001},
     ]})};
   };
-  assert.deepEqual(await discoverApple('123',fetcher),{ids:['100','101'],capped:false});
+  assert.deepEqual(await discoverApple('123',fetcher),{ids:['101','102','103','104'],capped:false,name:'Example Studio'});
   await assert.rejects(discoverApple('123',async()=>({ok:false})),/apple_lookup_failed/);
+  assert.equal(isAppleGame({primaryGenreName:'Education'}),false);
+  assert.equal(isAppleGame({primaryGenreName:' Games '}),true);
+});
+
+test('Apple missing categories produce a partial catalog; the 200-item cap considers apps before filtering',async()=>{
+  const lookup = results => async()=>({ok:true,json:async()=>({results})});
+  assert.deepEqual(await discoverApple('123',lookup([
+    {wrapperType:'software',artistId:123,trackId:100},
+    {wrapperType:'software',artistId:123,trackId:101,primaryGenreName:'Games'}
+  ])),{ids:['101'],capped:false,incomplete:true});
+  assert.deepEqual(await discoverApple('123',lookup(Array.from({length:200},(_,i)=>({
+    wrapperType:'software',artistId:123,trackId:i+100,primaryGenreName:i===0?'Games':'Lifestyle'
+  })))),{ids:['100'],capped:true});
 });
 
 test('both stores preserve individual-link rows, reserve new IDs once across developers and reruns, and never write manual cells',async()=>{
