@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {appstoreId,appstoreDeveloper,discoverApple,isAppleGame} from './appstore-discovery.js';
-import {packageId} from './playstore-discovery.js';
-import {itemIndex,reserveItems} from './mobile-developer-sync.js';
+import {packageId,parseDeveloperUrl} from './playstore-discovery.js';
+import {itemIndex,reserveItems,groupDeveloperSources,duplicateSourceValues} from './mobile-developer-sync.js';
 
 test('App Store app and developer URLs are parsed separately across regions and legacy links',()=>{
   assert.equal(appstoreId('https://apps.apple.com/ro/app/name/id123456?l=ro'),'123456');
@@ -76,4 +76,37 @@ test('failed ID reservation is not treated as an imported item and can be retrie
   assert.equal(index.has('123'),false);
   failing=false;
   assert.equal(await reserve(['123']),1);
+});
+
+test('Play Store equivalent developer links share one catalog and mark each active source row',()=>{
+  const headers=['developer_url','name','enabled','last_checked','sync_status','games_found','games_added'];
+  const rows=[headers,
+    ['https://play.google.com/store/apps/dev?id=123&hl=en-US&gl=US'],
+    ['https://play.google.com/store/apps/developer?id=Example+Studio'],
+    ['https://play.google.com/store/apps/dev?id=123'],
+    ['https://play.google.com/store/apps/developer?id=Example%20Studio&hl=en'],
+    ['https://play.google.com/store/apps/dev?id=456','','FALSE'],
+    ['https://play.google.com/store/apps/dev?id=456'],
+    ['https://play.google.com/store/apps/dev?id=456','','FALSE'],
+    ['not a developer link'],
+  ];
+  const plan=groupDeveloperSources(rows,headers,parseDeveloperUrl);
+  assert.deepEqual(plan.map(g=>[g.row,g.developer?.id,g.duplicateRows,g.invalid]),[
+    [2,'123',[4],undefined],[3,'Example Studio',[5],undefined],[7,'456',[],undefined],[9,undefined,undefined,true]
+  ]);
+  assert.deepEqual(groupDeveloperSources(rows,headers,parseDeveloperUrl,new Set(['123'])).map(g=>g.row),[2,9]);
+  const result={name:'Studio',last_checked:'now',games_found:8,games_added:2,sync_status:'OK'};
+  assert.deepEqual(duplicateSourceValues(2,result),{
+    name:'Studio',last_checked:'now',games_found:8,games_added:0,sync_status:'Duplicat — randul 2: OK'
+  });
+  const partial=duplicateSourceValues(2,{...result,sync_status:'Partial — catalog incomplet'});
+  assert.equal(partial.sync_status,'Duplicat — randul 2: Partial — catalog incomplet');
+  assert.equal(duplicateSourceValues(2,{last_checked:'now',sync_status:'Eroare'}).games_found,undefined);
+});
+
+test('same App Store developer ID from Apple and AppBrain links is queried once',()=>{
+  const rows=[['developer_url','enabled'],['https://apps.apple.com/de/developer/id123'],['https://www.appbrain.com/appstore/dev/studio/123']];
+  const plan=groupDeveloperSources(rows,rows[0],appstoreDeveloper);
+  assert.equal(plan.length,1);
+  assert.deepEqual(plan[0].duplicateRows,[3]);
 });

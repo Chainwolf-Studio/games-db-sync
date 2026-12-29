@@ -33,6 +33,39 @@ export function reserveItems({ index, nextRow, save, parseId, onExisting = async
   };
 }
 
+// Group equivalent developer URLs before making remote requests. A disabled
+// duplicate never suppresses a later enabled source, and the first enabled
+// row is the canonical one for this run.
+export function groupDeveloperSources(sources, headers, parseDeveloper, seedIds = new Set()) {
+  const plan = [], byId = new Map();
+  const urlColumn = headers.indexOf('developer_url'), enabledColumn = headers.indexOf('enabled');
+  for (let i = 1; i < sources.length; i++) {
+    const raw = String(sources[i][urlColumn] || '').trim();
+    if (!raw || ['0', 'false', 'no', 'nu'].includes(String(sources[i][enabledColumn] ?? '').trim().toLowerCase())) continue;
+    const row = i + 1;
+    let developer;
+    try { developer = parseDeveloper(raw); } catch { plan.push({ row, invalid: true }); continue; }
+    if (seedIds.size && !seedIds.has(developer.id)) continue;
+    const prior = byId.get(developer.id);
+    if (prior) { prior.duplicateRows.push(row); continue; }
+    const group = { row, developer, duplicateRows: [] };
+    byId.set(developer.id, group);
+    plan.push(group);
+  }
+  return plan;
+}
+
+export function duplicateSourceValues(row, result) {
+  return {
+    name: result.name,
+    last_checked: result.last_checked,
+    games_found: result.games_found,
+    // Only the canonical row counts additions, avoiding double counting.
+    games_added: 0,
+    sync_status: `Duplicat — randul ${row}: ${result.sync_status}`,
+  };
+}
+
 export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId, parseDeveloper, discover, appUrl, delayMs,
   urlColumn = 'url', extraSourceHeaders = [], seedUrls = [], validateNew, backfillId = false, shouldStop,
   incompleteStatus = 'Partial — limita catalogului a fost atinsa',
@@ -106,16 +139,12 @@ export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId
     await saveMain(row, { [idColumn]: id, [urlColumn]: appUrl(id), ...tracked(row) });
   } });
   let errors = 0;
-  const visited = new Set();
-  for (let i = 1; i < sources.length; i++) {
-    const raw = String(sources[i][headers.indexOf('developer_url')] || '').trim();
-    if (!raw || ['0', 'false', 'no', 'nu'].includes(String(sources[i][headers.indexOf('enabled')] ?? '').trim().toLowerCase())) continue;
-    let developer;
-    try { developer = parseDeveloper(raw); } catch {
-      await write(sourceSheet, i + 1, { sync_status: 'Eroare — link de developer invalid' }, headers); errors++; continue;
+  const plan = groupDeveloperSources(sources, headers, parseDeveloper, seedIds);
+  for (const { row, developer, duplicateRows = [], invalid } of plan) {
+    if (invalid) {
+      await write(sourceSheet, row, { sync_status: 'Eroare — link de developer invalid' }, headers); errors++; continue;
     }
-    if ((seedIds.size && !seedIds.has(developer.id)) || visited.has(developer.id)) continue;
-    visited.add(developer.id);
+    let result;
     try {
       const { ids, capped = false, incomplete: discoveryIncomplete = false, name } = await discover(developer.id, developer);
       const unique = [...new Set(ids.map(parseId).filter(Boolean))];
@@ -135,14 +164,21 @@ export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId
         added = await reserve(unique);
       }
       if (process.env.ASSERT_NO_ADDITIONS === '1' && added !== 0) throw new Error('unexpected_new_items_on_replay');
-      await write(sourceSheet, i + 1, { name, last_checked: timestamp(), games_found: found, games_added: added,
-        sync_status: incomplete ? incompleteStatus : found ? 'OK' : emptyStatus }, headers);
+      result = { name, last_checked: timestamp(), games_found: found, games_added: added,
+        sync_status: incomplete ? incompleteStatus : found ? 'OK' : emptyStatus };
       if (incomplete) errors++;
       console.log('Catalog verificat; intrarile noi sunt disponibile in fila principala.');
     } catch {
-      await write(sourceSheet, i + 1, { last_checked: timestamp(), sync_status: 'Eroare — descoperire incompleta; intrarile existente sunt pastrate' }, headers);
+      result = { last_checked: timestamp(), sync_status: 'Eroare — descoperire incompleta; intrarile existente sunt pastrate' };
       errors++;
       console.log('Descoperire incompleta; verifica fila de developeri.');
+    }
+    // Update all equivalent source rows using the same actual result, even if a
+    // later developer is throttled. Do not query or import the catalog twice.
+    await write(sourceSheet, row, result, headers);
+    for (const duplicateRow of duplicateRows) {
+      try { await write(sourceSheet, duplicateRow, duplicateSourceValues(row, result), headers); }
+      catch { errors++; console.log('Eroare la actualizarea statusului unui link duplicat.'); }
     }
     if (shouldStop?.()) { console.log('Descoperire oprita controlat din cauza limitarii traficului.'); errors++; break; }
     await new Promise(resolve => setTimeout(resolve, delayMs));
