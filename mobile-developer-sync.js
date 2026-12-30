@@ -33,24 +33,62 @@ export function reserveItems({ index, nextRow, save, parseId, onExisting = async
   };
 }
 
+const discoveryFields = ['name', 'last_checked', 'sync_status', 'games_found', 'games_added'];
+const sourceValue = (row, headers, key) => row[headers.indexOf(key)];
+const hasValue = value => String(value ?? '').trim() !== '';
+
+export function isNewDeveloperSource(row, headers) {
+  // A checkbox in enabled (including TRUE) does not count as discovery data.
+  // Zero counts and prior errors/partial results are not blank/new rows.
+  return hasValue(sourceValue(row, headers, 'developer_url')) &&
+    discoveryFields.every(key => !hasValue(sourceValue(row, headers, key)));
+}
+
+function verifiedSource(row, headers, rowNumber) {
+  const read = key => sourceValue(row, headers, key);
+  const lastChecked = read('last_checked');
+  const rawStatus = String(read('sync_status') ?? '').trim();
+  const status = rawStatus.replace(/^Duplicat — randul \d+: /, '');
+  if (!hasValue(lastChecked) || !/^OK(?:$| — )/.test(status)) return null;
+  const found = Number(read('games_found'));
+  return { row: rowNumber, result: {
+    name: hasValue(read('name')) ? read('name') : undefined,
+    last_checked: lastChecked,
+    games_found: hasValue(read('games_found')) && Number.isSafeInteger(found) && found >= 0 ? found : undefined,
+    sync_status: status,
+  }, isDuplicate: rawStatus !== status };
+}
+
 // Group equivalent developer URLs before making remote requests. A disabled
-// duplicate never suppresses a later enabled source, and the first enabled
-// row is the canonical one for this run.
-export function groupDeveloperSources(sources, headers, parseDeveloper, seedIds = new Set()) {
-  const plan = [], byId = new Map();
+// duplicate never suppresses a later enabled source. In new-only mode, a new
+// alias of an already verified developer can inherit the genuine saved result
+// without rechecking the catalog or touching the previously processed row.
+export function groupDeveloperSources(sources, headers, parseDeveloper, seedIds = new Set(), { newOnly = false } = {}) {
+  const plan = [], byId = new Map(), verified = new Map();
   const urlColumn = headers.indexOf('developer_url'), enabledColumn = headers.indexOf('enabled');
   for (let i = 1; i < sources.length; i++) {
     const raw = String(sources[i][urlColumn] || '').trim();
     if (!raw || ['0', 'false', 'no', 'nu'].includes(String(sources[i][enabledColumn] ?? '').trim().toLowerCase())) continue;
     const row = i + 1;
+    const eligible = !newOnly || isNewDeveloperSource(sources[i], headers);
     let developer;
-    try { developer = parseDeveloper(raw); } catch { plan.push({ row, invalid: true }); continue; }
+    try { developer = parseDeveloper(raw); } catch { if (eligible) plan.push({ row, invalid: true }); continue; }
     if (seedIds.size && !seedIds.has(developer.id)) continue;
+    if (!eligible) {
+      const known = verifiedSource(sources[i], headers, row);
+      const old = verified.get(developer.id);
+      if (known && (!old || (old.isDuplicate && !known.isDuplicate))) verified.set(developer.id, known);
+      continue;
+    }
     const prior = byId.get(developer.id);
     if (prior) { prior.duplicateRows.push(row); continue; }
     const group = { row, developer, duplicateRows: [] };
     byId.set(developer.id, group);
     plan.push(group);
+  }
+  if (newOnly) for (const [id, group] of byId) {
+    const previous = verified.get(id);
+    if (previous) group.previous = { row: previous.row, result: previous.result };
   }
   return plan;
 }
@@ -112,6 +150,13 @@ export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId
     sources = await read(sourceSheet);
   }
   if (process.env.SETUP_ONLY === '1') { console.log('Fila de developeri este pregatita.'); return; }
+  const newOnly = process.env.DEVELOPER_NEW_ONLY === '1';
+  const plan = groupDeveloperSources(sources, headers, parseDeveloper, seedIds, { newOnly });
+  if (newOnly) {
+    const selected = plan.reduce((count, group) => count + 1 + (group.duplicateRows?.length || 0), 0);
+    console.log(`Mod doar randuri noi: ${selected} surse neprocesate eligibile.`);
+    if (!plan.length) return;
+  }
   const rows = await read(sheetName), mainHeaders = (rows[0] || []).map(x => String(x).trim());
   if (!mainHeaders.includes(idColumn)) throw new Error('main_id_column_missing');
   const index = itemIndex(mainHeaders, rows, idColumn, parseId, urlColumn);
@@ -139,10 +184,18 @@ export async function syncDevelopers({ sheetName, sourceSheet, idColumn, parseId
     await saveMain(row, { [idColumn]: id, [urlColumn]: appUrl(id), ...tracked(row) });
   } });
   let errors = 0;
-  const plan = groupDeveloperSources(sources, headers, parseDeveloper, seedIds);
-  for (const { row, developer, duplicateRows = [], invalid } of plan) {
+  for (const { row, developer, duplicateRows = [], invalid, previous } of plan) {
     if (invalid) {
       await write(sourceSheet, row, { sync_status: 'Eroare — link de developer invalid' }, headers); errors++; continue;
+    }
+    if (previous) {
+      const reused = duplicateSourceValues(previous.row, previous.result);
+      for (const sourceRow of [row, ...duplicateRows]) {
+        try { await write(sourceSheet, sourceRow, reused, headers); }
+        catch { errors++; console.log('Eroare la actualizarea statusului unui link duplicat.'); }
+      }
+      console.log('Link nou duplicat: catalogul verificat anterior a fost reutilizat.');
+      continue;
     }
     let result;
     try {

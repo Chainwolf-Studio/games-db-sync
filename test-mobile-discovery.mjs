@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {appstoreId,appstoreDeveloper,discoverApple,isAppleGame} from './appstore-discovery.js';
 import {packageId,parseDeveloperUrl} from './playstore-discovery.js';
-import {itemIndex,reserveItems,groupDeveloperSources,duplicateSourceValues} from './mobile-developer-sync.js';
+import {itemIndex,reserveItems,groupDeveloperSources,duplicateSourceValues,isNewDeveloperSource} from './mobile-developer-sync.js';
 
 test('App Store app and developer URLs are parsed separately across regions and legacy links',()=>{
   assert.equal(appstoreId('https://apps.apple.com/ro/app/name/id123456?l=ro'),'123456');
@@ -109,4 +109,63 @@ test('same App Store developer ID from Apple and AppBrain links is queried once'
   const plan=groupDeveloperSources(rows,rows[0],appstoreDeveloper);
   assert.equal(plan.length,1);
   assert.deepEqual(plan[0].duplicateRows,[3]);
+});
+
+test('new-only mode selects only URL-only active rows, not errors, partials, zero counts or manually named rows',()=>{
+  const headers=['developer_url','name','enabled','last_checked','sync_status','games_found','games_added'];
+  const url=id=>'https://play.google.com/store/apps/dev?id='+id;
+  const rows=[headers,
+    [url(100),'Checked','', 'now','OK',5,0],
+    [url(101),'',true],
+    [url(102),'','','now','Eroare — invalid'],
+    [url(103),'','','now','Partial — unavailable'],
+    [url(104),'','','','','0',0],
+    [url(105),'Manually named'],
+    [url(106),'',false],
+    [url(107),'  ','','  '],
+    ['', '', true],
+    ['not a developer link'],
+    ['previously rejected','','','', 'Eroare — link de developer invalid'],
+  ];
+  assert.equal(isNewDeveloperSource(rows[2],headers),true);
+  assert.equal(isNewDeveloperSource(rows[5],headers),false);
+  assert.equal(isNewDeveloperSource(rows[6],headers),false);
+  assert.equal(isNewDeveloperSource(rows[8],headers),true);
+  assert.deepEqual(groupDeveloperSources(rows,headers,parseDeveloperUrl,new Set(),{newOnly:true}).map(g=>g.row),[3,9,11]);
+  assert.deepEqual(groupDeveloperSources(rows,headers,parseDeveloperUrl).map(g=>g.row),[2,3,4,5,6,7,9,11,12]);
+});
+
+test('new-only mode reuses verified developer aliases even when the old row is later; new groups stay deduplicated',()=>{
+  const headers=['developer_url','name','enabled','last_checked','sync_status','games_found','games_added'];
+  const url=id=>'https://play.google.com/store/apps/dev?id='+id;
+  const rows=[headers,
+    [url(1)], [url(1)+'&gl=US'],
+    [url(1)+'&hl=en','Verified studio','','old time','OK','8',2],
+    [url(2)], [url(2)+'&hl=ro'],
+    [url(3),'','','old time','Partial — unavailable',1,0],
+    [url(3)+'&hl=ro'],
+    [url(4),'','','old time','Eroare — unavailable'],
+    [url(4)+'&hl=ro'],
+    [url(5),'Disabled old',false,'old time','OK',3,0],
+    [url(5)+'&hl=ro'],
+    [url(6),'Empty catalog','','old time','OK — niciun joc eligibil identificat in regiunea DE',0,0],
+    [url(6)+'&hl=ro'],
+  ];
+  const plan=groupDeveloperSources(rows,headers,parseDeveloperUrl,new Set(),{newOnly:true});
+  assert.deepEqual(plan.map(g=>[g.row,g.duplicateRows,g.previous?.row]),[
+    [2,[3],4],[5,[6],undefined],[8,[],undefined],[10,[],undefined],[12,[],undefined],[14,[],13]
+  ]);
+  assert.deepEqual(duplicateSourceValues(plan[0].previous.row,plan[0].previous.result),{
+    name:'Verified studio',last_checked:'old time',games_found:8,games_added:0,sync_status:'Duplicat — randul 4: OK'
+  });
+  assert.equal(plan[5].previous.result.games_found,0);
+  assert.equal(groupDeveloperSources(rows,headers,parseDeveloperUrl,new Set(['2']),{newOnly:true}).length,1);
+});
+
+test('new-only alias handling works for App Store developer URL forms with the same id',()=>{
+  const headers=['developer_url','last_checked','sync_status','games_found','games_added'];
+  const rows=[headers,['https://apps.apple.com/de/developer/id123','old','OK',4,0],
+    ['https://www.appbrain.com/appstore/dev/studio/123'],['https://apps.apple.com/de/developer/id456']];
+  const plan=groupDeveloperSources(rows,headers,appstoreDeveloper,new Set(),{newOnly:true});
+  assert.deepEqual(plan.map(g=>[g.row,g.previous?.row]),[[3,2],[4,undefined]]);
 });

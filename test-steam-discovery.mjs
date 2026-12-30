@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSteamDeveloper, steamAppId, creatorName, parseCatalogPage, steamDiscoveryClient } from './steam-discovery.js';
-import { itemIndex, reserveItems } from './mobile-developer-sync.js';
+import { itemIndex, reserveItems, groupDeveloperSources } from './mobile-developer-sync.js';
 
 const root='https://store.steampowered.com';
 const creator=root+'/developer/Breadcrumbs';
@@ -126,4 +126,17 @@ test('unrelated curator is rejected before fetching any game recommendations',as
     calls++;return new Response('<title>Steam Curator: Reviews</title><body class="curator"><script>var g_bIsCreatorHome = false;</script></body>');
   },async()=>{});
   await assert.rejects(client.discover(source.id,source));assert.equal(calls,1);
+});
+
+test('new-only Steam discovery leaves checked source rows untouched and reuses equivalent creator aliases',()=>{
+  const header=['developer_url','name','enabled','last_checked','sync_status','games_found','games_added'];
+  const rows=[header,
+    [root+'/curator/44750800-Street-Art-Studios','Example','','old','OK',7,0],
+    [root+'/curator/44750800?l=english'],
+    [root+'/developer/Breadcrumbs'],
+    [root+'/search/?developer=Example','',true,'old','Partial — unavailable'],
+    [root+'/publisher/Example','',false],
+  ];
+  const plan=groupDeveloperSources(rows,header,parseSteamDeveloper,new Set(),{newOnly:true});
+  assert.deepEqual(plan.map(g=>[g.row,g.previous?.row]),[[3,2],[4,undefined]]);
 });

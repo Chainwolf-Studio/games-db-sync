@@ -12,6 +12,11 @@ on:
           - 'Steam'
           - 'Play Store'
           - 'App Store'
+      new_only:
+        description: 'Doar randuri noi (URL, fara date de descoperire)'
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -21,6 +26,8 @@ jobs:
   catalogs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      DEVELOPER_NEW_ONLY: ${{ inputs.new_only && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
