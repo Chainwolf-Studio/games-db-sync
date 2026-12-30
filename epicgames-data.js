@@ -1,4 +1,4 @@
-const BASE = 'https://api.egdata.app';
+const BASE = 'https://api.egdata.app/v1';
 const ID = /^[a-f0-9]{32}$/i;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const clean = v => typeof v === 'string' && v.trim() ? v.trim() : undefined;
@@ -85,34 +85,50 @@ export function parseEpic({slug, id, offer, tags, prices = {}, polls, critics, p
   if (recommend !== undefined) data.opencritic_recommend = recommend;
   return {data,warnings};
 }
-export function epicClient(fetcher = fetch, wait = sleep) {
-  let tagPromise, blocked;
+// EGData retired its unversioned endpoints (HTTP 410). V1 uses project API
+// keys and wraps all successful data responses in { data, meta }.
+export function epicClient(fetcher = fetch, wait = sleep, apiKey = process.env.EGDATA_API_KEY) {
+  let tagCache, stopReason, rateLimited = false;
+  const key = String(apiKey || '').trim();
+  const validKey = /^[\x21-\x7e]+$/.test(key);
   async function get(path, {optional=false}={}) {
-    if (blocked) throw new Error('EGData limitare trafic (429); incearca mai tarziu');
+    if (stopReason) throw new Error(stopReason);
+    if (!validKey) throw new Error('Lipseste sau este invalid secretul EGDATA_API_KEY');
     for(let i=0;i<2;i++){
+      // All requests are sequential, including retries. Stay conservatively
+      // below the documented free-tier 60 requests/minute per project.
+      await wait(1100);
       let response;
       try {
-        response = await fetcher(BASE+path,{headers:{'User-Agent':'GamesDBSync/1.0','Accept':'application/json'},redirect:'error',signal:AbortSignal.timeout(12000)});
+        response = await fetcher(BASE+path,{headers:{'User-Agent':'GamesDBSync/1.0','Accept':'application/json','X-API-Key':key},redirect:'error',signal:AbortSignal.timeout(12000)});
       } catch {
         if(i===0){await wait(1500);continue;}
         throw new Error('EGData indisponibil temporar');
       }
-      if(response.status===429){blocked=true;throw new Error('EGData limitare trafic (429); incearca mai tarziu');}
+      if(response.status===429){
+        rateLimited=true;stopReason='EGData limitare trafic (429); incearca mai tarziu';
+      } else if(response.status===401 || response.status===403) {
+        stopReason='EGData autentificare sau permisiuni invalide (HTTP '+response.status+'); verifica EGDATA_API_KEY';
+      } else if(response.status===410) {
+        stopReason='EGData endpoint retras (HTTP 410); verifica versiunea API';
+      }
+      if(stopReason) throw new Error(stopReason);
       if(response.status===404 && optional) return null;
       if(response.status>=500 && i===0){await wait(1500);continue;}
       if(!response.ok) throw new Error('EGData HTTP '+response.status);
       try {
         const body = await response.text();
-        if (optional && !body.trim()) return null;
-        return JSON.parse(body);
-      } catch { throw new Error('Raspuns EGData invalid'); }
+        const payload = JSON.parse(body);
+        if (!payload || !Object.hasOwn(payload,'data')) throw new Error('missing envelope');
+        return payload.data;
+      } catch { throw new Error('Raspuns EGData v1 invalid'); }
     }
     throw new Error('EGData indisponibil');
   }
   return {async fetchGame(input){
     const slug = epicSlug(input);
     const resolved = await get('/offer-by-slug/'+encodeURIComponent(slug));
-    const id = resolved?.id;
+    const id = resolved?.id ?? resolved?.offerId;
     if(!ID.test(id || '')) throw new Error('Identificator Epic indisponibil');
     const offer = await get('/offers/'+id+'?locale=en-US');
     // Validate identity before making additional requests.
@@ -121,8 +137,12 @@ export function epicClient(fetcher = fetch, wait = sleep) {
     async function optional(path,label){
       try{return await get(path,{optional:true});}catch{ancillary.push(label+' indisponibil temporar');return undefined;}
     }
-    tagPromise ??= optional('/tags','catalog taguri');
-    const [tags,polls,critics] = await Promise.all([tagPromise,optional('/offers/'+id+'/polls','rating jucatori'),optional('/offers/'+id+'/ratings','OpenCritic')]);
+    // A transient tag error can be retried on the next game. No parallel
+    // requests: all endpoints count toward the same project's minute quota.
+    if (tagCache === undefined) tagCache = await optional('/tags','catalog taguri');
+    const tags = tagCache;
+    const polls = await optional('/offers/'+id+'/polls','rating jucatori');
+    const critics = await optional('/offers/'+id+'/ratings','OpenCritic');
     const prices = {};
     for(const country of ['DE','FR']){
       if(!eligibility(offer,country)) continue;
@@ -132,5 +152,5 @@ export function epicClient(fetcher = fetch, wait = sleep) {
     const result = parseEpic({slug,id,offer,tags,prices,polls,critics,priceLookupFailed:ancillary.some(w=>w.startsWith('pret '))});
     result.warnings.push(...ancillary);
     return result;
-  }, get rateLimited(){return Boolean(blocked);}};
+  }, get rateLimited(){return rateLimited;}, get stopReason(){return stopReason;}};
 }

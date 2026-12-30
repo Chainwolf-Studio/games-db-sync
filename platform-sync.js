@@ -144,8 +144,11 @@ export async function runSync(sheetName, urlColumn, fetchGame, { select, shouldS
     await sheets.spreadsheets.values.batchUpdate({ spreadsheetId: SPREADSHEET_ID,
       requestBody: { valueInputOption: 'RAW', data: updates },
     });
-    if (shouldStop?.()) {
-      console.log(`${sheetName}: sincronizare oprita controlat din cauza limitarii traficului`);
+    const stop = shouldStop?.();
+    if (stop) {
+      console.log(typeof stop === 'string'
+        ? `${sheetName}: sincronizare oprita controlat — ${stop}`
+        : `${sheetName}: sincronizare oprita controlat din cauza limitarii traficului`);
       process.exitCode = 1;
       break;
     }

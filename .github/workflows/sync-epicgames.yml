@@ -33,6 +33,7 @@ jobs:
       - name: Run Epic Games sync
         env:
           GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          EGDATA_API_KEY: ${{ secrets.EGDATA_API_KEY }}
           LIMIT: ${{ github.event.inputs.limit }}
           NEW_ONLY: ${{ github.event.inputs.new_only }}
         run: node sync-epicgames.js

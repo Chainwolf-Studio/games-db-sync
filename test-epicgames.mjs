@@ -51,27 +51,80 @@ test('no release evidence means a zero placeholder is not free',()=>{
 test('reject demos and unrelated offers',()=>{
   for(const o of [{...offer,offerType:'DEMO'},{...offer,isCodeRedemptionOnly:true},{...offer,offerMappings:[{pageSlug:'other'}]}]) assert.throws(()=>run({offer:o}));
 });
-test('client uses exact slug, correct country and caches tag reference data',async()=>{
-  const paths=[];
-  const fetcher=async url=>{
-    const p=new URL(url).pathname+new URL(url).search;paths.push(p);
-    if(p.startsWith('/offer-by-slug/'))return Response.json({id});
-    if(p==='/offers/'+id+'?locale=en-US')return Response.json({...offer,countriesBlacklist:['DE']});
-    if(p==='/tags')return Response.json(tags);
-    if(p.endsWith('/polls'))return Response.json({averageRating:4.6});
-    if(p.endsWith('/ratings'))return new Response('',{status:200});
-    if(p.endsWith('/price?country=FR'))return Response.json(price(269,269));
+const envelope = data => Response.json({data,meta:{}});
+const gameUrl='https://store.epicgames.com/p/'+slug;
+const testKey='test-egdata-key';
+test('v1 client authenticates exact slug, unwraps data, paces requests and caches tags',async()=>{
+  const paths=[],delays=[];
+  const fetcher=async (url,options)=>{
+    const u=new URL(url),p=u.pathname+u.search;paths.push(p);
+    assert.equal(u.origin,'https://api.egdata.app');
+    assert.equal(options.headers['X-API-Key'],testKey);
+    assert.equal(options.redirect,'error');
+    if(p.startsWith('/v1/offer-by-slug/'))return envelope({id});
+    if(p==='/v1/offers/'+id+'?locale=en-US')return envelope({...offer,countriesBlacklist:['DE']});
+    if(p==='/v1/tags')return envelope(tags);
+    if(p.endsWith('/polls'))return envelope({poll:{averageRating:4.6}});
+    if(p.endsWith('/ratings'))return envelope({criticAverage:75,recommendPercentage:59});
+    if(p.endsWith('/price?country=FR'))return envelope(price(269,269));
     throw Error('unexpected path');
   };
-  const client=epicClient(fetcher,async()=>{});
-  for(let i=0;i<2;i++){const result=await client.fetchGame('https://store.epicgames.com/p/'+slug);assert.equal(result.data.price_current,'2,69 €');assert.deepEqual(result.warnings,['pret EUR din regiunea FR']);}
-  assert.equal(paths.filter(x=>x==='/tags').length,1);assert.ok(!paths.some(x=>x.endsWith('country=DE')));
+  const client=epicClient(fetcher,async ms=>delays.push(ms),testKey);
+  for(let i=0;i<2;i++){
+    const result=await client.fetchGame(gameUrl);
+    assert.equal(result.data.price_current,'2,69 €');
+    assert.equal(result.data.review_rating,4.6);
+    assert.equal(result.data.opencritic_score,75);
+    assert.deepEqual(result.warnings,['pret EUR din regiunea FR']);
+  }
+  assert.equal(paths.filter(x=>x==='/v1/tags').length,1);
+  assert.ok(!paths.some(x=>x.endsWith('country=DE')));
+  assert.equal(delays.length,paths.length);
+  assert.ok(delays.every(ms=>ms>=1100));
+});
+test('missing or malformed credentials never make an HTTP request',async()=>{
+  let calls=0;
+  for(const key of ['', 'bad\nheader']){
+    const client=epicClient(async()=>{calls++;return envelope({id});},async()=>{},key);
+    await assert.rejects(client.fetchGame(gameUrl),/EGDATA_API_KEY/);
+  }
+  assert.equal(calls,0);
 });
 test('429 prevents further network requests',async()=>{
   let calls=0;
-  const client=epicClient(async()=>{calls++;return new Response('',{status:429});},async()=>{});
-  await assert.rejects(client.fetchGame('https://store.epicgames.com/p/'+slug),/429/);
+  const client=epicClient(async()=>{calls++;return new Response('',{status:429});},async()=>{},testKey);
+  await assert.rejects(client.fetchGame(gameUrl),/429/);
   assert.equal(client.rateLimited,true);
-  await assert.rejects(client.fetchGame('https://store.epicgames.com/p/'+slug),/429/);
+  await assert.rejects(client.fetchGame(gameUrl),/429/);
   assert.equal(calls,1);
+});
+test('authentication failure or retired endpoint stops the run, without logging response or key',async()=>{
+  for(const status of [401,403,410]){
+    let calls=0;
+    const client=epicClient(async()=>{calls++;return new Response('private response containing '+testKey,{status});},async()=>{},testKey);
+    await assert.rejects(client.fetchGame(gameUrl),error=>error.message.includes(String(status))&&!error.message.includes(testKey));
+    assert.ok(client.stopReason);
+    assert.equal(client.rateLimited,false);
+    await assert.rejects(client.fetchGame(gameUrl));
+    assert.equal(calls,1);
+  }
+});
+test('v1 optional 404 or null results do not overwrite existing ratings and prices',async()=>{
+  const fetcher=async url=>{
+    const p=new URL(url).pathname;
+    if(p.startsWith('/v1/offer-by-slug/'))return envelope({id});
+    if(p==='/v1/offers/'+id)return envelope(offer);
+    if(p==='/v1/tags')return envelope(tags);
+    if(p.endsWith('/polls'))return envelope({poll:null});
+    return new Response('',{status:404});
+  };
+  const result=await epicClient(fetcher,async()=>{},testKey).fetchGame(gameUrl);
+  assert.equal(result.data.name,offer.title);
+  assert.equal(result.data.price_current,undefined);
+  assert.equal(result.data.review_rating,undefined);
+  assert.equal(result.data.opencritic_score,undefined);
+});
+test('rejects non-v1 envelopes and never forwards internal response text or credentials',async()=>{
+  const client=epicClient(async()=>Response.json({id,private:testKey}),async()=>{},testKey);
+  await assert.rejects(client.fetchGame(gameUrl),error=>error.message==='Raspuns EGData v1 invalid'&&!error.message.includes(testKey));
 });
