@@ -1,0 +1,57 @@
+name: Verify Epic Games v1 API
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-epic-v1.yml']
+permissions:
+  contents: read
+concurrency:
+  group: games-db-sheets-sync
+  queue: max
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - run: npm install
+      - run: node --test test-epicgames.mjs
+      - name: Confirm live EGData v1 data on two public titles
+        env:
+          EGDATA_API_KEY: ${{ secrets.EGDATA_API_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import { epicClient } from './epicgames-data.js';
+          const summarize = value => Array.isArray(value) ? {array:value.length,sampleKeys:Object.keys(value[0]||{}).filter(k=>/^[A-Za-z0-9_]{1,60}$/.test(k))} : value && typeof value==='object' ? {keys:Object.keys(value).filter(k=>/^[A-Za-z0-9_]{1,60}$/.test(k))} : {type:typeof value};
+          const client=epicClient(async(url,options)=>{
+            const response=await fetch(url,options);
+            let shape={};
+            try {
+              const payload=await response.clone().json();
+              shape=response.ok?summarize(payload?.data):{code:/^[A-Z_]{1,80}$/.test(payload?.code||'')?payload.code:'unknown'};
+            } catch {}
+            console.log('EGData diagnostic:',new URL(url).pathname,response.status,JSON.stringify(shape));
+            return response;
+          });
+          let failed=false;
+          for(const slug of ['bear-and-breakfast-77c209','robotzi-rocket-sleigh-f4a962']){
+            try {
+              const {data,warnings}=await client.fetchGame('https://store.epicgames.com/p/'+slug);
+              console.log(JSON.stringify({slug,name:data.name,release_date:data.release_date,price_current:data.price_current,price_original:data.price_original,capsule:!!data.capsule_image,warnings}));
+              if(!data.name || !data.capsule_image) failed=true;
+            } catch(error) {
+              console.log('Live test unavailable:',slug, error?.message || 'Unknown error');
+              failed=true;
+            }
+            if(client.stopReason)break;
+          }
+          if(failed)process.exitCode=1;
+          JS
+      - name: Update only the two verified example rows
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+          EGDATA_API_KEY: ${{ secrets.EGDATA_API_KEY }}
+          TARGET_EPIC_SLUGS: '["bear-and-breakfast-77c209","robotzi-rocket-sleigh-f4a962"]'
+        run: node sync-epicgames.js
