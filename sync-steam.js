@@ -7,9 +7,11 @@
  * - Followers din Steam Community XML
  * - NU marcheaza niciodata "Removed" automat (doar semnaleaza verificare manuala)
  * - release_status, platforme, genuri, pret cu discount
+ * - istoric Early Access din pagina magazinului, inclusiv dupa lansarea finala
  */
 
 import { google } from 'googleapis';
+import { load } from 'cheerio';
 import { instagramFollowers, tiktokFollowers, twitterFollowers } from './social-followers.js';
 import { extractSocial, blueskyFollowers, discordMembers, youtubeSubscribers, twitchFollowers, SOCIAL_PRESENCE_FIELDS, needsSocialSync } from './social-media.js';
 
@@ -32,7 +34,7 @@ const CATEGORY_MAP = {
   'Online Co-op':'online_coop','Shared/Split Screen Co-op':'split_coop','MMO':'mmo',
   'Cross-Platform Multiplayer':'cross_platform'
 };
-const BOOLEAN_FIELDS = ['demo_available','is_free','dlc_available','single_player','multiplayer','online_pvp','split_pvp','online_coop','split_coop','mmo','cross_platform','has_website','has_twitter','has_instagram','has_youtube','has_discord','has_bluesky','has_facebook','has_tiktok','has_twitch'];
+const BOOLEAN_FIELDS = ['demo_available','is_free','dlc_available','single_player','multiplayer','online_pvp','split_pvp','online_coop','split_coop','mmo','cross_platform','has_website','has_twitter','has_instagram','has_youtube','has_discord','has_bluesky','has_facebook','has_tiktok','has_twitch','was_early_access'];
 
 function getAuth() {
   const creds = JSON.parse(process.env.GOOGLE_CREDENTIALS);
@@ -91,15 +93,59 @@ async function fetchFollowers(appid){
 }
 
 
-async function fetchSteamPageHtml(appid){
+async function fetchSteamPageHtml(appid, region = ''){
   try {
-    const res = await fetch(`https://store.steampowered.com/app/${appid}/`, {
+    const url = `https://store.steampowered.com/app/${appid}/` + (region ? `?l=${LANG}&cc=${region}` : '');
+    const res = await fetch(url, {
       headers: { 'User-Agent': UA, 'Cookie': 'birthtime=283996801; mature_content=1; wants_mature_content=1' },
-      redirect: 'follow'
+      redirect: 'follow',
+      ...(region ? { signal: AbortSignal.timeout(15000) } : {})
     });
-    if (res.status === 200) return await res.text();
+    if (res.status === 200 && (!region || new URL(res.url).pathname.startsWith(`/app/${appid}/`))) return await res.text();
   } catch(e){}
   return null;
+}
+
+// Steam returns dates in English; accept either day-first or month-first.
+// Do not turn a year, an approximate date or an invalid date into a fake day.
+function parseSteamDate(value){
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  const dayFirst = text.match(/^(\d{1,2})\s+([A-Za-z]+),?\s+(\d{4})$/);
+  const monthFirst = text.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (!dayFirst && !monthFirst) return '';
+  const [day, month, year] = dayFirst ? [dayFirst[1],dayFirst[2],dayFirst[3]] : [monthFirst[2],monthFirst[1],monthFirst[3]];
+  const monthIndex = months.indexOf(month.slice(0,3).toLowerCase());
+  const date = new Date(Date.UTC(Number(year), monthIndex, Number(day)));
+  if (monthIndex < 0 || date.getUTCMonth() !== monthIndex || date.getUTCDate() !== Number(day) || date.getUTCFullYear() !== Number(year)) return '';
+  return date.toISOString().slice(0,10);
+}
+
+function extractEarlyAccess(html, game, releaseStatus){
+  if (releaseStatus === 'Coming Soon') return {};
+  let date = '';
+  if (html){
+    const $ = load(html);
+    // The label in the product details is authoritative, unlike user tags,
+    // news posts or descriptions that may mention other games' Early Access.
+    $('#genresAndManufacturer b').each((_, label) => {
+      if ($(label).text().trim() !== 'Early Access Release Date:') return;
+      let raw = '';
+      for (let node = label.next; node && node.name !== 'br' && node.name !== 'b'; node = node.next){
+        raw += $(node).text();
+      }
+      date = parseSteamDate(raw);
+      if (date) return false;
+    });
+  }
+  if (releaseStatus === 'Early Access'){
+    // For games still in EA, the API's current release date is their EA date.
+    date ||= parseSteamDate(game.release_date?.date);
+    return { was_early_access: true, ...(date ? { early_access_release_date: date } : {}) };
+  }
+  // No historical field is not proof of never having been in Early Access.
+  // Leave both cells untouched if unconfirmed or the storefront is unavailable.
+  return date ? { was_early_access: true, early_access_release_date: date } : {};
 }
 
 async function fetchSocial(appid){
@@ -132,7 +178,7 @@ async function fetchSocial(appid){
   return out;
 }
 
-async function fetchGame(appid){
+async function fetchGame(appid, collectEarlyAccess = false){
   let g=null, usedRegion='', nonEuroRegion='';
 
   for (const cc of EURO_REGIONS){
@@ -219,6 +265,10 @@ async function fetchGame(appid){
     out.review_positive_pct = tot>0 ? Math.round(pos*100/tot) : '';
   }
   if (followers!==null) out.followers = followers;
+  if (collectEarlyAccess && !comingSoon){
+    const pageHtml = await fetchSteamPageHtml(appid, usedRegion);
+    Object.assign(out, extractEarlyAccess(pageHtml, g, out.release_status));
+  }
   return out;
 }
 
@@ -233,6 +283,7 @@ async function main(){
   if (SOCIAL_ONLY && !SOCIAL_PRESENCE_FIELDS.some(field => col[field] !== undefined)){
     throw new Error('Nu gasesc coloanele de prezenta social media');
   }
+  const collectEarlyAccess = !SOCIAL_ONLY && (col.was_early_access !== undefined || col.early_access_release_date !== undefined);
 
   const updates=[]; let processed=0, notfound=0;
   const now=new Date().toLocaleString('ro-RO',{timeZone:'Europe/Bucharest'});
@@ -249,7 +300,7 @@ async function main(){
         : col['name'] !== undefined && String(rows[r][col['name']] ?? '').trim() !== '') continue;
     }
     console.log(`[${r}] ${appid} ...`);
-    const data = SOCIAL_ONLY ? await fetchSocial(appid) : await fetchGame(appid);
+    const data = SOCIAL_ONLY ? await fetchSocial(appid) : await fetchGame(appid, collectEarlyAccess);
 
     if (data && !data.__notfound){
       Object.keys(data).forEach(key=>{
