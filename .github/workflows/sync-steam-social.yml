@@ -8,7 +8,7 @@ on:
         required: false
         default: '0'
       new_only:
-        description: 'Doar randuri noi? (1 = da, doar jocuri fara date)'
+        description: 'Doar jocuri cu campuri social media has_* necompletate? (1 = da)'
         required: false
         default: '0'
   schedule:

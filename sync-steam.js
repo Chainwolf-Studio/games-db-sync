@@ -11,7 +11,7 @@
 
 import { google } from 'googleapis';
 import { instagramFollowers, tiktokFollowers, twitterFollowers } from './social-followers.js';
-import { extractSocial, blueskyFollowers, discordMembers, youtubeSubscribers, twitchFollowers } from './social-media.js';
+import { extractSocial, blueskyFollowers, discordMembers, youtubeSubscribers, twitchFollowers, SOCIAL_PRESENCE_FIELDS, needsSocialSync } from './social-media.js';
 
 const SPREADSHEET_ID = '1BSMwXovXJxuX8XyfQA5kxZJPT54Kgkpzg4APXDTZb7k';
 const SHEET_NAME = 'Steam';
@@ -23,7 +23,7 @@ const SLEEP_MS = 2500;         // bland cu Akamai
 const LIMIT = parseInt(process.env.LIMIT || '0', 10);
 const SOCIAL_ONLY = process.argv.includes('--social-only');
 const TARGET_APPIDS = process.env.TARGET_APPIDS ? new Set(JSON.parse(process.env.TARGET_APPIDS).map(String)) : null;
-const NEW_ONLY = process.env.NEW_ONLY === '1';  // 1 = proceseaza doar randuri fara 'name'
+const NEW_ONLY = process.env.NEW_ONLY === '1';  // Metadata: fara name; Social: campuri has_* necompletate
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 
 const CATEGORY_MAP = {
@@ -230,6 +230,9 @@ async function main(){
   const header=rows[0].map(h=>String(h).trim());
   const col={}; header.forEach((h,i)=>{ if(h)col[h]=i; });
   if (col['appid']===undefined){ console.error('Nu gasesc coloana appid'); process.exit(1); }
+  if (SOCIAL_ONLY && !SOCIAL_PRESENCE_FIELDS.some(field => col[field] !== undefined)){
+    throw new Error('Nu gasesc coloanele de prezenta social media');
+  }
 
   const updates=[]; let processed=0, notfound=0;
   const now=new Date().toLocaleString('ro-RO',{timeZone:'Europe/Bucharest'});
@@ -239,7 +242,12 @@ async function main(){
     const appid=String(rows[r][col['appid']]||'').trim();
     if (!/^\d+$/.test(appid) || (TARGET_APPIDS && !TARGET_APPIDS.has(appid))) continue;
 
-    if (NEW_ONLY && col['name'] !== undefined && String(rows[r][col['name']]||'').trim() !== '') continue;
+    if (NEW_ONLY) {
+      // The social workflow is independent of the metadata workflow. A game
+      // can already have its title and other data but no social scan yet.
+      if (SOCIAL_ONLY ? !needsSocialSync(rows[r], col)
+        : col['name'] !== undefined && String(rows[r][col['name']] ?? '').trim() !== '') continue;
+    }
     console.log(`[${r}] ${appid} ...`);
     const data = SOCIAL_ONLY ? await fetchSocial(appid) : await fetchGame(appid);
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { parseInstagramFollowers, parseTikTokFollowers, instagramFollowers, tiktokFollowers, twitterFollowers } from './social-followers.js';
+import { needsSocialSync, SOCIAL_PRESENCE_FIELDS } from './social-media.js';
 
 assert.equal(parseInstagramFollowers({data:{user:{edge_followed_by:{count:0}}}}),0);
 assert.equal(parseInstagramFollowers({data:{user:{edge_followed_by:{count:1234}}}}),1234);
@@ -76,3 +77,18 @@ assert.equal(Object.hasOwn(socialData,'twitter_followers'),false);
 assert.equal(socialData.instagram_followers,0);
 assert.equal(socialData.tiktok_followers,123);
 console.log('Social count parsing, caching and failure-preservation checks passed');
+
+
+// A completed metadata sync must not exclude a game from its first social sync.
+const socialColumns = Object.fromEntries(['appid','name',...SOCIAL_PRESENCE_FIELDS,'tiktok_followers'].map((field,index)=>[field,index]));
+assert.equal(needsSocialSync(['123','Already named'],socialColumns),true);
+assert.equal(needsSocialSync(['123','Already named',...SOCIAL_PRESENCE_FIELDS.map(()=>'' )],socialColumns),true);
+assert.equal(needsSocialSync(['123','Already named',...SOCIAL_PRESENCE_FIELDS.map(()=>false)],socialColumns),false);
+assert.equal(needsSocialSync(['123','Already named',...SOCIAL_PRESENCE_FIELDS.map(()=> 'FALSE')],socialColumns),false);
+const incompleteRow=['123','Already named',...SOCIAL_PRESENCE_FIELDS.map(()=> 'TRUE')];
+incompleteRow[socialColumns.has_tiktok]='';
+assert.equal(needsSocialSync(incompleteRow,socialColumns),true);
+assert.equal(needsSocialSync(['123','Already named',...SOCIAL_PRESENCE_FIELDS.map(()=> 'TRUE'),''],socialColumns),false);
+assert.equal(needsSocialSync(['123','Already named',false],{appid:0,name:1,has_tiktok:2}),false);
+assert.equal(needsSocialSync(['123','Already named'],{appid:0,name:1,has_tiktok:2}),true);
+console.log('Social new-only selection checks passed');

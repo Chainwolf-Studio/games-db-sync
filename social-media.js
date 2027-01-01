@@ -6,6 +6,19 @@
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+// A successful social scan writes every available presence flag, including
+// FALSE for an absent social profile. Follower counts may legitimately be blank
+// (no profile, no public count, or a temporarily blocked API).
+export const SOCIAL_PRESENCE_FIELDS = [
+  'has_website','has_twitter','has_instagram','has_youtube','has_discord',
+  'has_bluesky','has_facebook','has_tiktok','has_twitch'
+];
+
+export function needsSocialSync(row, columns) {
+  const available = SOCIAL_PRESENCE_FIELDS.filter(field => columns[field] !== undefined);
+  return available.some(field => String(row[columns[field]] ?? '').trim() === '');
+}
+
 // Extrage handle-urile social din HTML-ul paginii Steam
 export function extractSocial(html) {
   const result = {
